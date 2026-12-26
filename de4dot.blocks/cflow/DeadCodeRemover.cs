@@ -81,6 +81,23 @@ namespace de4dot.blocks.cflow {
 			foreach (var index in indexes) {
 				var instr = block.Instructions[index];
 				switch (instr.OpCode.Code) {
+				case Code.Div:
+				case Code.Div_Un:
+				case Code.Rem:
+				case Code.Rem_Un:
+					// Floating-point division and remainder do not throw on zero.
+					// Integer operations still need a nonzero divisor, and signed
+					// min / -1 can overflow even when the result is discarded.
+					if (index == 0) return false;
+					var operand = block.Instructions[index - 1];
+					if (instr.OpCode.Code is Code.Div or Code.Rem &&
+						operand.OpCode.Code is Code.Ldc_R4 or Code.Ldc_R8)
+						break;
+					if (!operand.IsLdcI4()) return false;
+					int divisor = operand.GetLdcI4Value();
+					if (divisor == 0 || (divisor == -1 && instr.OpCode.Code is Code.Div or Code.Rem))
+						return false;
+					break;
 				case Code.Add:
 				case Code.Add_Ovf:
 				case Code.Add_Ovf_Un:
@@ -155,8 +172,6 @@ namespace de4dot.blocks.cflow {
 				case Code.Conv_U2:
 				case Code.Conv_U4:
 				case Code.Conv_U8:
-				case Code.Div:
-				case Code.Div_Un:
 				case Code.Dup:
 				case Code.Endfilter:
 				case Code.Endfinally:
@@ -244,8 +259,6 @@ namespace de4dot.blocks.cflow {
 				case Code.Readonly:
 				case Code.Refanytype:
 				case Code.Refanyval:
-				case Code.Rem:
-				case Code.Rem_Un:
 				case Code.Ret:
 				case Code.Rethrow:
 				case Code.Shl:

@@ -84,6 +84,7 @@ namespace de4dot.blocks.cflow {
 			case ElementType.I1: return Int32Value.CreateUnknown();
 			case ElementType.U1: return Int32Value.CreateUnknownUInt8();
 			case ElementType.I2: return Int32Value.CreateUnknown();
+			case ElementType.Char:
 			case ElementType.U2: return Int32Value.CreateUnknownUInt16();
 			case ElementType.I4: return Int32Value.CreateUnknown();
 			case ElementType.U4: return Int32Value.CreateUnknown();
@@ -101,6 +102,7 @@ namespace de4dot.blocks.cflow {
 			case ElementType.I1:
 			case ElementType.U1:
 			case ElementType.I2:
+			case ElementType.Char:
 			case ElementType.U2:
 			case ElementType.I4:
 			case ElementType.U4:
@@ -139,6 +141,7 @@ namespace de4dot.blocks.cflow {
 					return ((Int32Value)value).ToInt16();
 				return Int32Value.CreateUnknown();
 
+			case ElementType.Char:
 			case ElementType.U2:
 				if (value.IsInt32())
 					return ((Int32Value)value).ToUInt16();
