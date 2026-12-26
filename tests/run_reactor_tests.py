@@ -58,7 +58,7 @@ class Expectation:
 
     def __init__(self, name, outcome=None, resolved=None, switch_gone=None, calls=None,
                  source=None, log_contains=(), log_lacks=(), body_lacks=(), il_contains=(),
-                 il_lacks=(), blobs=None, files_written=()):
+                 il_lacks=(), blobs=None, files_written=(), body_pattern=None):
         self.name = name
         self.outcome = outcome            # substring expected in the resolver's outcome line
         self.resolved = resolved          # True: it applied a plan; False: it must not have
@@ -70,6 +70,7 @@ class Expectation:
         self.source = source
         self.log_contains = log_contains  # substrings de4dot's output must contain
         self.log_lacks = log_lacks        # substrings it must not
+        self.body_pattern = body_pattern
         self.body_lacks = body_lacks      # opcodes/text that must be gone from Target::Run
         self.il_contains = il_contains    # text that must survive anywhere in the output module
         self.il_lacks = il_lacks          # text that must not
@@ -86,7 +87,91 @@ class Expectation:
 CONST_COUNT = 120
 
 
-def cflow_constants_il(types, reads, helper_for=None) -> str:
+def cflow_candidate_il():
+    # Discovery visits Run before Init. With both guard fields still unknown,
+    # committing that speculative rewrite can turn the second call into a loop.
+    fields = "\n".join(f"  .field public static int32 pad{i}" for i in range(CONST_COUNT))
+    candidate = f"""
+.class public auto ansi abstract sealed Target extends [mscorlib]System.Object
+{{
+{fields}
+  .method assembly hidebysig static void Run() cil managed
+  {{
+    .maxstack 3
+    .locals init (uint32 V_0, int32 V_1)
+    ldc.i4.1
+    stloc.1
+    ldloc.1
+  DISPATCH:
+    switch (SEED, CHECK_FLAG, AFTER_A, AFTER_B, DONE, CASE_A)
+    br SEED
+  AFTER_B:
+    ldloc.0
+    ldc.i4.4
+    mul
+    ldc.i4.4
+    xor
+    br MIX
+  CHECK_FLAG:
+    ldsfld bool Marker::enabled
+    brfalse DONE
+    ldc.i4.0
+    ldsfld int32 Consts::f1
+    brfalse DISPATCH
+    pop
+    ldc.i4.0
+    br DISPATCH
+  CASE_A:
+    call void Marker::A()
+    ldc.i4.0
+    ldsfld int32 Consts::f0
+    brtrue DISPATCH
+    pop
+    ldc.i4.2
+    br DISPATCH
+  DONE:
+    ret
+  CASE_B:
+    call void Marker::B()
+    ldc.i4.3
+    ldsfld int32 Consts::f1
+    brtrue DISPATCH
+    pop
+    ldc.i4.0
+    br DISPATCH
+  AFTER_A:
+    ldloc.0
+    ldc.i4.3
+    mul
+    ldc.i4.4
+    xor
+    br MIX
+  SEED:
+    ldc.i4.5
+  MIX:
+    ldc.i4.4
+    xor
+    dup
+    stloc.0
+    ldc.i4.4
+    rem.un
+    switch (DONE, CASE_A, SEED, CASE_B)
+    ldc.i4.4
+    br DISPATCH
+  }}
+}}
+.class public auto ansi abstract sealed Marker extends [mscorlib]System.Object
+{{
+  .field public static bool enabled
+  .method public static void A() cil managed {{ ret }}
+  .method public static void B() cil managed {{ ret }}
+}}
+"""
+    return cflow_constants_il([("Consts", "    call void Consts::Init()")], [],
+                              candidate=candidate, first_value=0)
+
+
+def cflow_constants_il(types, reads, helper_for=None, candidate=None, first_value=1000) -> str:
     """
     One or more sealed types of static int32 constants, each with the method that stores them, shaped
     exactly as CflowConstantsInliner selects: sealed, >=100 fields, a static assembly-visible
@@ -104,7 +189,7 @@ def cflow_constants_il(types, reads, helper_for=None) -> str:
     blocks = []
     for name, cctor_body in types:
         fields = "\n".join(f"  .field public static int32 f{i}" for i in range(CONST_COUNT))
-        stores = "\n".join(f"    ldc.i4 {1000 + i}\n    stsfld int32 {name}::f{i}"
+        stores = "\n".join(f"    ldc.i4 {first_value + i}\n    stsfld int32 {name}::f{i}"
                             for i in range(CONST_COUNT))
         cctor = "" if cctor_body is None else f"""\
   .method private hidebysig specialname rtspecialname static void .cctor() cil managed
@@ -134,6 +219,14 @@ def cflow_constants_il(types, reads, helper_for=None) -> str:
 }}
 """)
 
+    # A custom candidate must precede the constants type in metadata order.
+    header = """.assembly extern mscorlib { .ver 4:0:0:0 }
+.assembly cflow { }
+.module cflow.dll
+"""
+    body = "\n".join(blocks)
+    if candidate is not None:
+        return header + candidate + body
     loads = "\n".join(f"    ldsfld int32 {r}" for r in reads)
     adds = "\n".join("    add" for _ in range(len(reads) - 1))
     helper = "" if helper_for is None else f"""
@@ -144,11 +237,7 @@ def cflow_constants_il(types, reads, helper_for=None) -> str:
     ret
   }}
 """
-    body = "\n".join(blocks)
-    return f""".assembly extern mscorlib {{ .ver 4:0:0:0 }}
-.assembly cflow {{ }}
-.module cflow.dll
-
+    return header + f"""
 {body}
 .class public auto ansi beforefieldinit Target extends [mscorlib]System.Object
 {{
@@ -235,9 +324,11 @@ EXPECTATIONS = [
     # is whether any value the machine can produce selects it -- which is the distinction a plain
     # reachability walk cannot make, and the reason one was tried and reverted.
 
-    # All feeders are constants and none is the exit index. Provable: reject.
+    # Neither version has a reachable exit. Preserve the original A -> B -> A cycle.
     Expectation("dead_exit_constant_states",
-                log_contains=["Dispatch resolution rejected"]),
+                log_lacks=["Dispatch resolution rejected"], calls=["A", "B"],
+                body_pattern=r"(IL_\w+):\s+call\s+void Marker::A\(\)\s+"
+                             r"IL_\w+:\s+call\s+void Marker::B\(\)\s+IL_\w+:\s+br(?:\.s)?\s+\1\b"),
 
     # The feeder is a call, so every target stays possible and the exit is reachable. Must NOT be
     # rejected -- the safety direction, where imprecision costs a missed defect and never a deleted
@@ -271,6 +362,10 @@ EXPECTATIONS = [
     # The corpus cannot test any of this. There the .cctor always calls the initialiser, so the
     # refusal path never runs and a regression in it would be invisible until an assembly that needs
     # it shows up -- as a silently wrong branch, since these constants feed opaque predicates.
+
+    Expectation("cflow_candidate", source=cflow_candidate_il, calls=["A", "B"],
+                switch_gone=True, body_pattern=r"brfalse(?:\.s)?\s+(IL_\w+)\s+"
+                r"IL_\w+:\s+call\s+void Marker::A\(\)\s+IL_\w+:\s+call\s+void Marker::B\(\)\s+\1:\s+ret\b"),
 
     # Justified: the type's .cctor calls the initialiser, so the CLR runs it before the first read of
     # any field on that type. Fold, and the now-unused constants type goes away.
@@ -487,7 +582,7 @@ def run_fixture(exp: Expectation, ilasm: Path, ildasm: Path | None, de4dot: list
                 if text in full:
                     failures.append(f"expected {text!r} to be gone from the output module")
 
-    if exp.switch_gone is not None or exp.calls is not None or exp.body_lacks:
+    if exp.switch_gone is not None or exp.calls is not None or exp.body_lacks or exp.body_pattern:
         body = disassemble_run(out, workdir, exp.name, ildasm)
         if body is None:
             failures.append("could not read Target::Run back out of the output")
@@ -498,6 +593,8 @@ def run_fixture(exp: Expectation, ilasm: Path, ildasm: Path | None, de4dot: list
                 got = re.findall(r"Marker::(\w+)\(\)", body)
                 if got != exp.calls:
                     failures.append(f"payload sequence is {got}, expected {exp.calls}")
+            if exp.body_pattern and not re.search(exp.body_pattern, body):
+                failures.append(f"unexpected Target::Run control flow:\n{body}")
             for text in exp.body_lacks:
                 if text in body:
                     failures.append(f"expected {text!r} to be gone from Target::Run")

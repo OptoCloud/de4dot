@@ -1,7 +1,6 @@
 // The shape that hid behind "undecidable": the exit IS a switch target, so it is reachable in the
 // control-flow graph and the method verifies, but no state value the machine can produce selects it.
-// States cycle 0 -> 1 -> 0 forever and case 2 is dead. The tracer must prove Loops, and selection
-// must therefore reject the resolved form.
+// States cycle 0 -> 1 -> 0 forever. Both forms loop, so no exit was lost.
 .assembly extern mscorlib { .ver 4:0:0:0 }
 .assembly dead_exit_constant_states { }
 .module dead_exit_constant_states.dll
