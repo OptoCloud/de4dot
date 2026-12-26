@@ -84,6 +84,70 @@ namespace de4dot.blocks {
 			}
 		}
 
+		// Liveness is conservative. A constructed owner's MemberRef may have a
+		// substituted signature, and the actual declaration can be inherited.
+		// Never use these possible matches to rewrite a call.
+		public static IEnumerable<MethodDef> PossibleMethodTargets(ModuleDef module, IMethod reference) {
+			if (reference is MethodSpec spec)
+				reference = spec.Method;
+			if (reference is MethodDef direct) {
+				yield return direct;
+				yield break;
+			}
+			var scope = reference.DeclaringType?.ScopeType;
+			if (scope == null)
+				yield break;
+			var owner = GetType(module, scope);
+			HashSet<TypeDef>? seen = null;
+			while (owner != null) {
+				var exact = owner.FindMethod(reference.Name, reference.MethodSig);
+				if (exact != null && !owner.HasGenericParameters) {
+					yield return exact;
+					yield break;
+				}
+				foreach (var candidate in owner.Methods) {
+					if (candidate.Name == reference.Name)
+						yield return candidate;
+				}
+				var parent = owner.BaseType?.ScopeType;
+				if (parent == null || !(seen ??= new HashSet<TypeDef>()).Add(owner))
+					yield break;
+				owner = GetType(module, parent);
+			}
+		}
+
+		/// <summary>Filter inline candidates against the final IL, including delegate and token operands.</summary>
+		public static HashSet<MethodDef> UnreferencedInlineCandidates(ModuleDef module, IEnumerable<MethodDef> candidates) {
+			var unused = new HashSet<MethodDef>();
+			var names = new HashSet<UTF8String>();
+			foreach (var method in candidates) {
+				if (method.Module != module || method == module.ManagedEntryPoint)
+					continue;
+				unused.Add(method);
+				names.Add(method.Name);
+			}
+			if (unused.Count == 0)
+				return unused;
+
+			foreach (var type in module.GetTypes()) {
+				foreach (var caller in type.Methods) {
+					if (!caller.HasBody)
+						continue;
+					foreach (var instruction in caller.Body.Instructions) {
+						if (instruction.OpCode == OpCodes.Ldstr && instruction.Operand is string literal &&
+							names.Contains(literal))
+							unused.RemoveWhere(m => m.Name == literal);
+						if (instruction.Operand is not IMethod reference || reference.MethodSig == null ||
+							!names.Contains(reference.Name))
+							continue;
+						foreach (var target in PossibleMethodTargets(module, reference))
+							unused.Remove(target);
+					}
+				}
+			}
+			return unused;
+		}
+
 		public static TypeDef GetModuleType(ModuleDef module) => module.GlobalType;
 		public static MethodDef GetModuleTypeCctor(ModuleDef module) => module.GlobalType.FindStaticConstructor();
 

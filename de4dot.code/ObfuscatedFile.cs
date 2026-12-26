@@ -332,49 +332,8 @@ namespace de4dot.code {
 			return list;
 		}
 
-		/// <summary>
-		///     Full name to definition, for the proxy methods worth inlining: static methods whose
-		///     whole body is <c>ldarg.0 .. ldarg.N; call/callvirt/newobj target; ret</c>, forwarding
-		///     their arguments unchanged. Each call site is rewritten to invoke the target directly.
-		/// </summary>
-		private Dictionary<string, MethodDef> inlineCandidate;
+		ForwarderInliner forwarders;
 		public void DeobfuscateBegin() {
-			inlineCandidate = new();
-			foreach (var m in GetAllMethods().Where(_ => _.HasBody && _.Body.HasInstructions)) {
-				if (m.IsStatic && m.Parameters.Count + 2 == m.Body.Instructions.Count) {
-					var callInstruction = m.Body.Instructions[m.Parameters.Count];
-					if (callInstruction.OpCode == OpCodes.Call || callInstruction.OpCode == OpCodes.Callvirt || callInstruction.OpCode == OpCodes.Newobj) {
-						bool isValidInlineTarget = true;
-						for (int i = 0; i < m.Parameters.Count; i++) {
-							var ldarg = m.Body.Instructions[i];
-							if ((i == 0 && ldarg.OpCode != OpCodes.Ldarg_0)) {
-								isValidInlineTarget = false;
-								break;
-							}
-							if ((i == 1 && ldarg.OpCode != OpCodes.Ldarg_1)) {
-								isValidInlineTarget = false;
-								break;
-							}
-							if ((i == 2 && ldarg.OpCode != OpCodes.Ldarg_2)) {
-								isValidInlineTarget = false;
-								break;
-							}
-							if ((i == 3 && ldarg.OpCode != OpCodes.Ldarg_3)) {
-								isValidInlineTarget = false;
-								break;
-							}
-							if (i > 3 && !((ldarg.OpCode == OpCodes.Ldarg && i == (int)ldarg.Operand) || (ldarg.OpCode == OpCodes.Ldarg_S && i == ((dnlib.DotNet.Parameter)ldarg.Operand).Index))) {
-								isValidInlineTarget = false;
-								break;
-							}
-						}
-
-						if (isValidInlineTarget) {
-							inlineCandidate.Add(m.FullName, m);
-						}
-					}					
-				}
-			}
 			switch (options.StringDecrypterType) {
 			case DecrypterType.None:
 				CheckSupportedStringDecrypter(StringFeatures.AllowNoDecryption);
@@ -578,23 +537,7 @@ namespace de4dot.code {
 		}
 
 		public void DeobfuscateEnd() {
-			// Remove a candidate only if it is still attached and no remaining body references it
-			// (calls that were not inlined, ldftn for delegates, etc.).
-			var stillReferenced = new HashSet<MethodDef>();
-			foreach (var method in GetAllMethods()) {
-				if (!method.HasBody || !method.Body.HasInstructions)
-					continue;
-				foreach (var instr in method.Body.Instructions) {
-					if (instr.Operand is IMethod im && im.ResolveMethodDef() is MethodDef md)
-						stillReferenced.Add(md);
-				}
-			}
-			foreach (var m in inlineCandidate) {
-				if (m.Value.DeclaringType is null || stillReferenced.Contains(m.Value))
-					continue;
-				m.Value.DeclaringType.Remove(m.Value);
-			}
-
+			forwarders?.RemoveUnused();
 			DeobfuscateCleanUp();
 		}
 
@@ -621,6 +564,8 @@ namespace de4dot.code {
 			bool isVV = !Logger.Instance.IgnoresEvent(LoggerEvent.VeryVerbose);
 			if (isVerbose)
 				Logger.v("Deobfuscating methods");
+			// Capture targets from the final module after any saved bodies have been restored.
+			forwarders = new ForwarderInliner(module);
 			var methodPrinter = new MethodPrinter();
 			var cflowDeobfuscator = new BlocksCflowDeobfuscator(deob.BlocksDeobfuscators);
 			foreach (var method in GetAllMethods()) {
@@ -681,29 +626,7 @@ namespace de4dot.code {
 			if (!HasNonEmptyBody(method))
 				return;
 
-			// Inline proxy methods: replace `call <proxy>` with the proxy's own target instruction.
-			// Both the opcode and the operand have to be copied. A proxy may forward through newobj
-			// or callvirt, and keeping `call` while swapping only the operand leaves the call site
-			// with the wrong stack behaviour -- newobj pushes where call may not, so the body no
-			// longer balances and readers of the result fail on it.
-			var rewritten = false;
-			for (var i = 0; i < method.Body.Instructions.Count; i++) {
-				var instr = method.Body.Instructions[i];
-				if (instr.OpCode == OpCodes.Call) {
-					var targetMethod = (IMethod?)instr.Operand;
-					if (targetMethod is null) continue;
-					if (inlineCandidate.TryGetValue(targetMethod.ResolveMethodDef()?.FullName ?? targetMethod.FullName, out var methodToInline)) {
-						var targetInstr = methodToInline.Body.Instructions[methodToInline.Parameters.Count];
-						instr.OpCode = targetInstr.OpCode;
-						instr.Operand = targetInstr.Operand;
-						rewritten = true;
-					}
-				}
-			}
-
-			if (rewritten) {	
-				method.Body.KeepOldMaxStack = true;
-			}
+			forwarders.Rewrite(method);
 
 			var blocks = new Blocks(method);
 
