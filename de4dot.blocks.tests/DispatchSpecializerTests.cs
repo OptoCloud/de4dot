@@ -33,6 +33,30 @@ namespace de4dot.blocks.tests {
 		}
 
 		[TestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
+		public void DiscardedNullBypassesOnlyTheSharedPop(bool useValue) {
+			var method = Fixture();
+			var missing = IL.Op(OpCodes.Ldnull);
+			var discard = useValue ? IL.Op(OpCodes.Ldnull) : IL.Op(OpCodes.Pop);
+			var done = IL.Op(OpCodes.Ret);
+			IL.SetBody(method, IL.Ldc(42), IL.Ldarg(method, 0), OpCodes.Brtrue.ToInstruction(missing),
+				OpCodes.Ldstr.ToInstruction("value"), OpCodes.Br.ToInstruction(discard),
+				missing, discard, useValue ? IL.Op(OpCodes.Ceq) : IL.Ldarg(method, 0), OpCodes.Brtrue.ToInstruction(done),
+				IL.Ldc(1), IL.Op(OpCodes.Add), done);
+			var graph = new Blocks(method);
+			var cleaner = new BlocksCflowDeobfuscator();
+			cleaner.Initialize(graph);
+			cleaner.Deobfuscate();
+			graph.GetCode(out var code, out var handlers);
+			Assert.AreEqual(useValue ? 2 : 0, code.Count(i => i.OpCode.Code == Code.Ldnull));
+			Assert.IsTrue(dnlib.DotNet.Writer.MaxStackCalculator.GetMaxStack(code, handlers, out _));
+			var run = RunGraph(method, graph);
+			Assert.AreEqual(43, run(0));
+			Assert.AreEqual(42, run(1));
+		}
+
+		[TestMethod]
 		public void TwoDispatchersKeepThePendingIndexBelowALiteralGuard() {
 			var method = Fixture();
 			var local = method.Body.Variables[0];
