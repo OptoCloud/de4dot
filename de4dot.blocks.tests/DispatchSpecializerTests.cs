@@ -35,6 +35,32 @@ namespace de4dot.blocks.tests {
 		[TestMethod]
 		[DataRow(false)]
 		[DataRow(true)]
+		public void CoalescingRetainsSharedNullTest(bool invert) {
+			var method = Fixture();
+			var missing = IL.Op(OpCodes.Ldnull);
+			var check = IL.Op(OpCodes.Dup);
+			var length = OpCodes.Callvirt.ToInstruction(method.Module.Import(typeof(string).GetProperty("Length")!.GetMethod!));
+			IL.SetBody(method, IL.Ldarg(method, 0), OpCodes.Brfalse.ToInstruction(missing),
+				OpCodes.Ldstr.ToInstruction("value"), OpCodes.Br.ToInstruction(check),
+				missing, check, OpCodes.Brtrue.ToInstruction(length), IL.Op(OpCodes.Pop),
+				OpCodes.Ldstr.ToInstruction("fallback"), length, IL.Op(OpCodes.Ret));
+			var graph = new Blocks(method);
+			if (invert)
+				graph.MethodBlocks.GetAllBlocks().Single(b => b.FirstInstr.Instruction == check).FlipConditionalBranch();
+			var cleaner = new BlocksCflowDeobfuscator();
+			cleaner.Initialize(graph);
+			cleaner.Deobfuscate();
+			graph.RepartitionBlocks();
+			Assert.IsTrue(graph.MethodBlocks.GetAllBlocks().Any(b =>
+				b.Sources.Count == 2 && b.FirstInstr.OpCode.Code == Code.Dup && b.IsConditionalBranch()));
+			var run = RunGraph(method, graph);
+			Assert.AreEqual(8, run(0));
+			Assert.AreEqual(5, run(1));
+		}
+
+		[TestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
 		public void DiscardedNullBypassesOnlyTheSharedPop(bool useValue) {
 			var method = Fixture();
 			var missing = IL.Op(OpCodes.Ldnull);
