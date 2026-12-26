@@ -68,13 +68,18 @@ static class DispatchDetector {
 		// A runtime switch can sit directly in one outer case. Its private
 		// default block still sees that case's state. Keep the traversal barrier
 		// for nested dispatchers and never attribute the numbered arms here.
-		if (stateVar != null) {
+		if (stateVar != null && !blocks.Method.Body.Instructions.Any(i =>
+				i.OpCode.Code is Code.Ldloca or Code.Ldloca_S && i.Operand == stateVar)) {
 			foreach (var arm in switchBlock.Targets) {
-				if (arm.Instructions.Count != 2 || arm.LastInstr.OpCode.Code != Code.Switch ||
+				if (arm.Instructions.Count < 2 || arm.LastInstr.OpCode.Code != Code.Switch ||
 					arm.Sources.Count != 1 || arm.Sources[0] != switchBlock ||
 					!blockToCase.TryGetValue(arm, out int owner))
 					continue;
-				var load = arm.FirstInstr;
+				// Payload before the selector may include calls and stores. Its
+				// effects stay in place, but the dispatch local must be unchanged.
+				var load = arm.Instructions[arm.Instructions.Count - 2];
+				if (arm.Instructions.Any(i => i.IsStloc() && Instr.GetLocalVar(blocks.Locals, i) == stateVar))
+					continue;
 				if (!load.IsLdarg() && !(load.IsLdloc() && Instr.GetLocalVar(blocks.Locals, load) != stateVar))
 					continue;
 				var fallback = arm.FallThrough;
