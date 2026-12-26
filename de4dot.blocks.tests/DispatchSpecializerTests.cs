@@ -35,6 +35,47 @@ namespace de4dot.blocks.tests {
 		[TestMethod]
 		[DataRow(false)]
 		[DataRow(true)]
+		public void BranchLayoutPreservesUnorderedComparison(bool unordered) {
+			var method = Fixture();
+			var yes = IL.Ldc(1);
+			var done = IL.Op(OpCodes.Ret);
+			IL.SetBody(method, IL.Ldarg(method, 0), IL.Op(OpCodes.Conv_R8),
+				OpCodes.Ldc_R8.ToInstruction(double.NaN),
+				(unordered ? OpCodes.Blt_Un : OpCodes.Blt).ToInstruction(yes),
+				IL.Ldc(0), OpCodes.Br.ToInstruction(done), yes, done);
+			var graph = new Blocks(method);
+			var order = graph.MethodBlocks.BaseBlocks!;
+			(order[1], order[2]) = (order[2], order[1]);
+			var run = RunGraph(method, graph);
+			Assert.AreEqual(unordered ? 1 : 0, run(1));
+		}
+
+		[TestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
+		public void RepartitionVisitsSiblingArmsBeforeTheirJoin(bool useSwitch) {
+			var method = Fixture();
+			var right = IL.Ldc(20);
+			var join = IL.Ldc(1);
+			var branch = useSwitch ? OpCodes.Switch.ToInstruction(new[] { right, right }) :
+				OpCodes.Brtrue.ToInstruction(right);
+			IL.SetBody(method, IL.Ldarg(method, 0), branch,
+				IL.Ldc(10), OpCodes.Br.ToInstruction(join), right, join, IL.Op(OpCodes.Add), IL.Op(OpCodes.Ret));
+			var graph = new Blocks(method);
+			graph.RepartitionBlocks();
+			var order = graph.MethodBlocks.GetAllBlocks();
+			foreach (var block in order)
+				foreach (var target in block.GetTargets())
+					Assert.IsTrue(order.IndexOf(block) < order.IndexOf(target), "Backward edge in acyclic method");
+			var run = RunGraph(method, graph, useSwitch ? 1 : 0);
+			Assert.AreEqual(useSwitch ? 21 : 11, run(0));
+			Assert.AreEqual(21, run(1));
+			Assert.AreEqual(useSwitch ? 11 : 21, run(2));
+		}
+
+		[TestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
 		public void CoalescingRetainsSharedNullTest(bool invert) {
 			var method = Fixture();
 			var missing = IL.Op(OpCodes.Ldnull);

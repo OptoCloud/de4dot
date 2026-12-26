@@ -287,7 +287,16 @@ namespace de4dot.blocks {
 		// Returns true if it falls through
 		public bool IsFallThrough() => targets == null && fallThrough != null;
 
-		public bool CanFlipConditionalBranch() => LastInstr.CanFlipConditionalBranch();
+		public bool CanFlipConditionalBranch() {
+			if (LastInstr.IsBrtrue() || LastInstr.IsBrfalse())
+				return true;
+			// The integer inverse of blt is bge, but floating point needs
+			// bge.un for NaN. Keep the original branch for unknown operands.
+			if (instructions.Count < 2 || !LastInstr.CanFlipConditionalBranch())
+				return false;
+			var operand = instructions[instructions.Count - 2];
+			return operand.IsLdcI4() || operand.OpCode.Code is Code.Ldc_I8 or Code.Ldlen;
+		}
 
 		public void FlipConditionalBranch() {
 			if (fallThrough == null || targets == null || targets.Count != 1)

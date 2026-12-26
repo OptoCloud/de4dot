@@ -187,10 +187,11 @@ recursive_call:
 				state.Info.low = dfsNumber;
 				dfsNumber++;
 
-				var targets = GetTargets(state.Info.baseBlock);
-				state.Targets = targets;
+				state.Targets = GetTargets(state.Info.baseBlock);
 				state.TargetIndex = 0;
 return_to_caller:
+				// Returning from a child restores the parent's index and its own successors.
+				var targets = state.Targets!;
 				for (; state.TargetIndex < targets.Count; state.TargetIndex++) {
 					state.TargetInfo = GetInfo(targets[state.TargetIndex]);
 					if (state.TargetInfo == null)
