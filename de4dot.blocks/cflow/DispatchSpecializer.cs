@@ -101,9 +101,9 @@ namespace de4dot.blocks.cflow {
 
 			int locals = method.Body.Variables.Count;
 			int remaining = Math.Min(8192, originalSize * 3);
-			int switches = 0;
+			int switches = 0, remainingTargets = 4096;
 			var visited = new Dictionary<Configuration, Block?>();
-			var shared = new Dictionary<(Block, Block?, Block?), Block>();
+			var shared = new Dictionary<(Block, Block?, Block?, List<Block>?), Block>();
 			var copies = new Dictionary<Block, List<Block>>();
 			var joins = new List<Block>();
 
@@ -123,6 +123,7 @@ namespace de4dot.blocks.cflow {
 					code[code.Count - 1].OpCode.Code is Code.Brtrue or Code.Brtrue_S or Code.Brfalse or Code.Brfalse_S;
 				int count = dispatch || guard ? code.Count - 1 : code.Count;
 				Block? fall = null, branch = null;
+				List<Block>? runtimeTargets = null;
 				if (count > 0 && code[count - 1].OpCode.Code is Code.Leave or Code.Leave_S) {
 					var target = source.GetOnlyTarget();
 					if (target == null || source.FallThrough != null) return null;
@@ -139,13 +140,30 @@ namespace de4dot.blocks.cflow {
 						return null;
 					var next = source.FallThrough;
 					if (dispatch) {
-						if (stack.Length == 0 || !stack[stack.Length - 1].Known || source.Targets == null)
-							return null;
-						int index = stack[stack.Length - 1].Value;
+						if (stack.Length == 0 || source.Targets == null) return null;
+						var index = stack[stack.Length - 1];
 						stack = Take(stack, stack.Length - 1);
-						if ((uint)index < (uint)source.Targets.Count)
-							next = source.Targets[index];
-						switches++;
+						if (index.Known) {
+							if ((uint)index.Value < (uint)source.Targets.Count)
+								next = source.Targets[index.Value];
+							switches++;
+						}
+						else {
+							// A runtime selector can be reached with different dispatch
+							// locals. Preserve its switch and specialize every arm, including
+							// the default below, with the state from this particular visit.
+							if (count == 0 || !(code[count - 1].IsLdarg() || code[count - 1].IsLdloc()) ||
+								source.Targets.Count > remainingTargets) return null;
+							remainingTargets -= source.Targets.Count;
+							runtimeTargets = new List<Block>(source.Targets.Count);
+							foreach (var target in source.Targets) {
+								if (target.Parent != source.Parent) return null;
+								var arm = Visit(new Configuration(target, stack, values), depth + 1);
+								if (arm == null) return null;
+								runtimeTargets.Add(arm);
+							}
+							count++; // Retain the switch instruction, which consumes the index.
+						}
 					}
 					else if (guard) {
 						if (source.Targets?.Count != 1 || stack.Length == 0) return null;
@@ -172,18 +190,20 @@ namespace de4dot.blocks.cflow {
 				}
 
 				// States that differ only in dead locals can share the same suffix.
-				var key = (source, fall, branch);
+				// Distinct runtime tables may have identical defaults but different arms.
+				var key = (source, fall, branch, runtimeTargets);
 				if (!shared.TryGetValue(key, out var copy)) {
 					remaining -= code.Count;
 					if (remaining < 0) return null;
 					copy = new Block { FallThrough = fall, Parent = source.Parent };
-					if (branch != null) copy.Targets = new List<Block> { branch };
+					if (runtimeTargets != null) copy.Targets = runtimeTargets;
+					else if (branch != null) copy.Targets = new List<Block> { branch };
 					for (int i = 0; i < count; i++)
 						copy.Add(new Instr(code[i].Instruction.Clone()));
-					if (dispatch || guard) copy.Add(new Instr(OpCodes.Pop.ToInstruction()));
+					if ((dispatch && runtimeTargets == null) || guard) copy.Add(new Instr(OpCodes.Pop.ToInstruction()));
 					copy.UpdateSources();
 					shared.Add(key, copy);
-					if (dispatch && state.Stack.Length != 0) joins.Add(copy);
+					if (dispatch && runtimeTargets == null && state.Stack.Length != 0) joins.Add(copy);
 					if (!copies.TryGetValue(source, out var list))
 						copies.Add(source, list = new List<Block>());
 					list.Add(copy);
