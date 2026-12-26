@@ -372,7 +372,7 @@ namespace de4dot.code {
 						if (isValidInlineTarget) {
 							inlineCandidate.Add(m.FullName, m);
 						}
-					}
+					}					
 				}
 			}
 			switch (options.StringDecrypterType) {
@@ -466,12 +466,12 @@ namespace de4dot.code {
 
 		IEnumerable<StringDecrypterMethodInfo> GetMethodInfos() {
 			if (!userStringDecrypterMethods) {
-				// A deobfuscator that does not provide the richer form is not broken, just older —
+				// A deobfuscator that does not provide the richer form is not broken, just older --
 				// wrap its tokens. See IStringDecrypterMethodInfoProvider for why this is a test
 				// rather than a member on IDeobfuscator.
-				return deob is IStringDecrypterMethodInfoProvider provider
-					? provider.GetStringDecrypterMethodInfos()
-					: deob.GetStringDecrypterMethods().Select(token => new StringDecrypterMethodInfo(token));
+				if (deob is IStringDecrypterMethodInfoProvider provider)
+					return provider.GetStringDecrypterMethodInfos();
+				return deob.GetStringDecrypterMethods().Select(token => new StringDecrypterMethodInfo(token));
 			}
 
 			var infos = new List<StringDecrypterMethodInfo>();
@@ -480,11 +480,10 @@ namespace de4dot.code {
 				var tokenStr = val.Trim();
 				if (Utils.StartsWith(tokenStr, "0x", StringComparison.OrdinalIgnoreCase))
 					tokenStr = tokenStr.Substring(2);
-				if (int.TryParse(tokenStr, NumberStyles.HexNumber, null, out int methodToken)) {
+				if (int.TryParse(tokenStr, NumberStyles.HexNumber, null, out int methodToken))
 					infos.Add(new StringDecrypterMethodInfo(methodToken));
-					continue;
-				}
-				infos.AddRange(FindMethodInfos(val));
+				else
+					infos.AddRange(FindMethodInfos(val));
 			}
 
 			return infos;
@@ -504,7 +503,7 @@ namespace de4dot.code {
 					// A MethodSig can carry a null RetType when the signature blob was truncated or
 					// nested past dnlib's recursion limit, which is a thing obfuscators emit
 					// deliberately. Reading .ElementType off it turns that into an NRE that aborts
-					// the whole scan, so null out both the sig and the return type first.
+					// the whole scan, so null-check both the sig and the return type first.
 					var ret = method.MethodSig?.GetRetType();
 					if (ret == null || (ret.ElementType != ElementType.String && ret.ElementType != ElementType.Object))
 						continue;
@@ -579,9 +578,21 @@ namespace de4dot.code {
 		}
 
 		public void DeobfuscateEnd() {
-			// Remove inlined proxy methods from their declaring types — they're dead code now
+			// Remove a candidate only if it is still attached and no remaining body references it
+			// (calls that were not inlined, ldftn for delegates, etc.).
+			var stillReferenced = new HashSet<MethodDef>();
+			foreach (var method in GetAllMethods()) {
+				if (!method.HasBody || !method.Body.HasInstructions)
+					continue;
+				foreach (var instr in method.Body.Instructions) {
+					if (instr.Operand is IMethod im && im.ResolveMethodDef() is MethodDef md)
+						stillReferenced.Add(md);
+				}
+			}
 			foreach (var m in inlineCandidate) {
-				m.Value.DeclaringType?.Remove(m.Value);
+				if (m.Value.DeclaringType is null || stillReferenced.Contains(m.Value))
+					continue;
+				m.Value.DeclaringType.Remove(m.Value);
 			}
 
 			DeobfuscateCleanUp();
@@ -690,7 +701,7 @@ namespace de4dot.code {
 				}
 			}
 
-			if (rewritten) {
+			if (rewritten) {	
 				method.Body.KeepOldMaxStack = true;
 			}
 
