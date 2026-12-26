@@ -326,6 +326,13 @@ EXPECTATIONS = [
     # reachability walk cannot make, and the reason one was tried and reverted.
 
     Expectation("runtime_default", body_lacks=["rem.un"], switch_returns=([0, 1, 2], -1)),
+    # A payload before the selector must run once, and the unmatched
+    # selection must still see the state that entered this case.
+    Expectation("runtime_payload", body_lacks=["rem.un"], switch_returns=([0, 1, 2], -1),
+                body_pattern=r"stsfld\s+int32 Target::observed",
+                source=lambda: (FIXTURES / "runtime_default.il").read_text()
+                    .replace("int32 selection", "int32 selection\n  .field public static int32 observed")
+                    .replace("CHOOSE:\n", "CHOOSE:\n      ldloc.1\n      stsfld int32 Target::observed\n")),
     Expectation("runtime_argument", body_lacks=["rem.un"], switch_returns=([0, 1, 2], -1),
                 source=lambda: (FIXTURES / "runtime_default.il").read_text()
                     .replace("Run()", "Run(int32)")
