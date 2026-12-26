@@ -32,7 +32,7 @@ namespace de4dot.cui {
 		public ExitException(int code) => this.code = code;
 	}
 
-	class Program {
+	public static class Program {
 		static IList<IDeobfuscatorInfo> deobfuscatorInfos = CreateDeobfuscatorInfos();
 
 		static IList<IDeobfuscatorInfo> LoadPlugin(string assembly) {
@@ -49,7 +49,7 @@ namespace de4dot.cui {
 			return plugins;
 		}
 
-		public static void GetPlugins(string directory, ref Dictionary<string, IDeobfuscatorInfo> result) {
+		internal static void GetPlugins(string directory, ref Dictionary<string, IDeobfuscatorInfo> result) {
 			var plugins = new List<IDeobfuscatorInfo>();
 			try {
 				if (!Directory.Exists(directory))
@@ -184,9 +184,9 @@ namespace de4dot.cui {
 			return HasEnv("windir") && !HasEnv("PROMPT");
 		}
 
-		public static void PrintStackTrace(Exception ex) => PrintStackTrace(ex, LoggerEvent.Error);
+		internal static void PrintStackTrace(Exception ex) => PrintStackTrace(ex, LoggerEvent.Error);
 
-		public static void PrintStackTrace(Exception ex, LoggerEvent loggerEvent) {
+		internal static void PrintStackTrace(Exception ex, LoggerEvent loggerEvent) {
 			var line = new string('-', 78);
 			Logger.Instance.Log(false, null, loggerEvent, "\n\n");
 			Logger.Instance.Log(false, null, loggerEvent, line);
