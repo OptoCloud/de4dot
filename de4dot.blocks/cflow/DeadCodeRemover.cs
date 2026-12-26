@@ -27,7 +27,37 @@ namespace de4dot.blocks.cflow {
 		List<int> allDeadInstructions = new List<int>();
 		InstructionExpressionFinder instructionExpressionFinder = new InstructionExpressionFinder();
 
+		// A null-conditional path can push null just to discard it at the
+		// next join. Other incoming paths still need to pop their own value.
+		static bool RemoveDiscardedNull(Block block) {
+			if (!block.IsFallThrough() || block.LastInstr.OpCode.Code != Code.Ldnull)
+				return false;
+			var join = block.FallThrough!;
+			if (join == block || join.Parent == null || join.Parent != block.Parent || join.FirstInstr.OpCode.Code != Code.Pop)
+				return false;
+
+			Block next;
+			if (join.Instructions.Count == 1) {
+				if (join.FallThrough == null || join.FallThrough.Parent != join.Parent)
+					return false;
+				next = join.FallThrough;
+			}
+			else {
+				// Keep one copy of the continuation, including its outgoing edges.
+				next = new Block { FallThrough = join.FallThrough, Targets = join.Targets };
+				next.Instructions.AddRange(join.Instructions.GetRange(1, join.Instructions.Count - 1));
+				join.Parent.Add(next);
+				next.UpdateSources();
+				join.ReplaceLastInstrsWithBranch(join.Instructions.Count - 1, next);
+			}
+			block.ReplaceLastInstrsWithBranch(1, next);
+			return true;
+		}
+
 		protected override bool Deobfuscate(Block block) {
+			if (RemoveDiscardedNull(block))
+				return true;
+
 			allDeadInstructions.Clear();
 
 			bool modified = false;
