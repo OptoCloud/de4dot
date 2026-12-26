@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using de4dot.blocks;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 
@@ -37,6 +38,27 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 			Find();
 		}
 
+		// Discovery runs before the guard constants are available. A speculative
+		// control-flow rewrite can lose a branch in an unrelated candidate.
+		// Keep only the field values and let the normal pass see the original IL.
+		void CollectConstants(MethodDef method) {
+			var original = MethodBodySnapshot.Capture(method);
+			try {
+				simpleDeobfuscator.Deobfuscate(method);
+				var instructions = method.Body.Instructions;
+				for (int i = 1; i < instructions.Count; i++) {
+					var store = instructions[i];
+					if (store.OpCode.Code == Code.Stsfld && store.Operand is FieldDef field &&
+						instructions[i - 1].IsLdcI4())
+						dictionary[field] = instructions[i - 1].GetLdcI4Value();
+				}
+			}
+			finally {
+				original.Restore(method);
+				simpleDeobfuscator.MethodModified(method);
+			}
+		}
+
 		void Find() {
 			foreach (var type in module.GetTypes()) {
 				if (type.IsSealed && type.HasFields) {
@@ -50,29 +72,7 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 						if (!method.HasBody)
 							continue;
 
-						simpleDeobfuscator.Deobfuscate(method);
-
-						var instrs = method.Body.Instructions;
-						for (var i = 0; i < instrs.Count; i++) {
-							var ldcI4 = instrs[i];
-							if (!ldcI4.IsLdcI4())
-								continue;
-							if (i + 1 >= instrs.Count)
-								continue;
-							var stsfld = instrs[i + 1];
-							if (stsfld.OpCode.Code != Code.Stsfld)
-								continue;
-							var key = stsfld.Operand as FieldDef;
-							if (key == null)
-								continue;
-
-							var value = ldcI4.GetLdcI4Value();
-							if (!dictionary.ContainsKey(key))
-								dictionary.Add(key, value);
-							else
-								dictionary[key] = value;
-						}
-
+						CollectConstants(method);
 						if (dictionary.Count < 100) {
 							dictionary.Clear();
 							continue;
