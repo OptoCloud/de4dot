@@ -564,6 +564,7 @@ namespace de4dot.code.renamer {
 								Logger.v("Param ({0}/{1}): {2} => {3}", param.ParameterDef.MethodSigIndex + 1, methodDef.MethodDef.MethodSig.GetParamCount(), Utils.RemoveNewlines(paramInfo.oldName), Utils.RemoveNewlines(paramInfo.newName));
 						}
 					}
+					DotNetUtils.MakeParameterNamesUnique(methodDef.MethodDef);
 				}
 
 				Logger.Instance.DeIndent();

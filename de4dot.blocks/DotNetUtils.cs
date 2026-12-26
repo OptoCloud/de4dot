@@ -57,6 +57,33 @@ namespace de4dot.blocks {
 	}
 
 	public static class DotNetUtils {
+		// Metadata binds parameters by position, but source languages also require
+		// unique names. Reserve later names before suffixing a repeated one.
+		public static void MakeParameterNamesUnique(MethodDef method) {
+			if (method.ParamDefs.Count < 2)
+				return;
+			var used = new HashSet<string>(StringComparer.Ordinal);
+			foreach (var p in method.Parameters) {
+				if (!p.IsHiddenThisParameter && !string.IsNullOrEmpty(p.Name))
+					used.Add(p.Name);
+			}
+			var seen = new HashSet<string>(StringComparer.Ordinal);
+			var setter = method.IsSetter || method.IsAddOn || method.IsRemoveOn;
+			if (setter && method.Parameters.Count != 0)
+				seen.Add(method.Parameters[method.Parameters.Count - 1].Name);
+			for (int i = 0; i < method.Parameters.Count - (setter ? 1 : 0); i++) {
+				var p = method.Parameters[i];
+				if (p.IsHiddenThisParameter || string.IsNullOrEmpty(p.Name) || seen.Add(p.Name))
+					continue;
+				int suffix = 2;
+				string next;
+				do {
+					next = p.Name + (suffix++).ToString(System.Globalization.CultureInfo.InvariantCulture);
+				} while (!used.Add(next));
+				p.Name = next;
+			}
+		}
+
 		public static TypeDef GetModuleType(ModuleDef module) => module.GlobalType;
 		public static MethodDef GetModuleTypeCctor(ModuleDef module) => module.GlobalType.FindStaticConstructor();
 
