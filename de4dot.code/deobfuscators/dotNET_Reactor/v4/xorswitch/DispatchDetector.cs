@@ -65,6 +65,26 @@ static class DispatchDetector {
 		if (!HasCyclicPredecessors(switchBlock, headerBlock, blockToCase))
 			return null;
 
+		// A runtime switch can sit directly in one outer case. Its private
+		// default block still sees that case's state. Keep the traversal barrier
+		// for nested dispatchers and never attribute the numbered arms here.
+		if (stateVar != null) {
+			foreach (var arm in switchBlock.Targets) {
+				if (arm.Instructions.Count != 2 || arm.LastInstr.OpCode.Code != Code.Switch ||
+					arm.Sources.Count != 1 || arm.Sources[0] != switchBlock ||
+					!blockToCase.TryGetValue(arm, out int owner))
+					continue;
+				var load = arm.FirstInstr;
+				if (!load.IsLdarg() && !(load.IsLdloc() && Instr.GetLocalVar(blocks.Locals, load) != stateVar))
+					continue;
+				var fallback = arm.FallThrough;
+				if (fallback != null && fallback.Sources.Count == 1 && fallback.Sources[0] == arm &&
+					fallback.FallThrough == (headerBlock ?? switchBlock) &&
+					!(fallback.Targets?.Count > 0) && !switchBlock.Targets.Contains(fallback))
+					blockToCase[fallback] = owner;
+			}
+		}
+
 		return new DispatchNode {
 			SwitchBlock = switchBlock,
 			HeaderBlock = headerBlock,
