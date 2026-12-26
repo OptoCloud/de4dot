@@ -66,6 +66,18 @@ class XorSwitchDeobfuscator : IBlocksDeobfuscator, ISwitchDispatchResolver {
 		if (!SuppressDispatchResolution && RelationalDispatchResolver.TryResolve(_blocks, allBlocks))
 			return true;
 
+		// A conditional predecessor can carry a pending index for another
+		// switch underneath its condition. Resolving the remainder site alone
+		// can redirect that path back into the machine instead of the exit.
+		if (!SuppressDispatchResolution &&
+			allBlocks.Count(b => b.Instructions.Count > 0 && b.LastInstr.OpCode.Code == Code.Switch) >= 2 &&
+			allBlocks.Any(b => b.Instructions.Count >= 2 && b.LastInstr.OpCode.Code == Code.Switch &&
+				b.Instructions[b.Instructions.Count - 2].OpCode.Code == Code.Rem_Un) &&
+			StateMachineTracer.TrySpecializeAndClean(_blocks)) {
+			_blocks.MethodBlocks.GetAllBlocks(allBlocks);
+			return true;
+		}
+
 		bool modified = false;
 		int totalDispatches = 0;
 		int totalResolved = 0;
