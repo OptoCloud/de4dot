@@ -599,12 +599,9 @@ namespace de4dot.code {
 					Logger.Instance.DeIndent();
 			}
 
-			// Normal verbosity, not verbose: this is how many methods were deliberately left
-			// unresolved, and a number nobody can see is a number nobody can audit against the
-			// state-machine trace it is supposed to explain.
 			if (numRejectedDispatchResolutions > 0)
-				Logger.n("Dispatch selection: kept the unresolved form of {0} method(s) whose resolved "
-					+ "state machine never terminates", numRejectedDispatchResolutions);
+				Logger.n("Dispatch selection: rejected the first rewrite of {0} method(s) whose resolved "
+					+ "control flow lost an exit", numRejectedDispatchResolutions);
 		}
 
 		static bool CanLoadMethodBody(MethodDef method) {
@@ -771,15 +768,14 @@ namespace de4dot.code {
 			allInstructions = resolvedInstructions;
 			allExceptionHandlers = resolvedHandlers;
 
-			if (NeverTerminates(method)) {
-				// A Loops verdict proves this method never exits. It does not say that resolving
-				// dispatch is why. A method that legitimately never returns -- a message pump, a
-				// `while (true) switch (...)` service dispatcher -- traces the same way whatever is
-				// done to it, so rejecting on the resolved form alone would suppress correct
-				// resolution and print a rejection naming a method that was never broken. Build the
-				// unresolved form and only reject when IT terminates and the resolved one does not.
+			var resolvedFlow = CheckDispatchFlow(method);
+			if (resolvedFlow == DispatchFlow.NoExit || resolvedFlow == DispatchFlow.ClosedBranch) {
+				// A method may deliberately loop. Compare both candidates before
+				// attributing a missing exit to switch resolution.
 				input.Restore(method);
 				var unresolved = new Blocks(method);
+				bool alreadyClosed = resolvedFlow == DispatchFlow.ClosedBranch &&
+					StateMachineTracer.HasClosedBranch(unresolved);
 				cflowDeobfuscator.SuppressDispatchResolution = true;
 				try {
 					numRemovedLocals = RunControlFlowPasses(unresolved, cflowDeobfuscator);
@@ -790,9 +786,13 @@ namespace de4dot.code {
 				unresolved.GetCode(out allInstructions, out allExceptionHandlers);
 				DotNetUtils.RestoreBody(method, allInstructions, allExceptionHandlers);
 
-				if (NeverTerminates(method)) {
-					// Both loop, so this is the method's own shape. Keep the resolved form, which is
-					// the better output, and say nothing.
+				var fallbackFlow = CheckDispatchFlow(method);
+				// A branch-level finding alone is weaker than a whole-method proof.
+				// Require a clean alternative and no such region in the original.
+				bool reject = resolvedFlow == DispatchFlow.NoExit
+					? fallbackFlow != DispatchFlow.NoExit
+					: !alreadyClosed && fallbackFlow == DispatchFlow.ExitReachable;
+				if (!reject) {
 					selected = resolved;
 					numRemovedLocals = resolvedRemovedLocals;
 					allInstructions = resolvedInstructions;
@@ -800,15 +800,37 @@ namespace de4dot.code {
 					DotNetUtils.RestoreBody(method, allInstructions, allExceptionHandlers);
 				}
 				else {
-					selected = unresolved;
+					var specialized = StateMachineTracer.SpecializeFallback(method);
+					// Even with dispatch redirection disabled, block folding may
+					// have lost the original state. Retry from the normalized body
+					// before keeping a fallback with a stranded literal switch.
+					if (specialized == null && normalizedInstructions.Any(i => i.OpCode.Code == Code.Rem_Un) &&
+						allInstructions.Any(i => i.OpCode.Code == Code.Switch)) {
+						var fallback = MethodBodySnapshot.Capture(method);
+						input.Restore(method);
+						specialized = StateMachineTracer.SpecializeFallback(method);
+						if (specialized == null)
+							fallback.Restore(method);
+						else
+							numRemovedLocals = CanOptimizeLocals() ? specialized.OptimizeLocals() : 0;
+					}
+					selected = specialized ?? unresolved;
 					numRejectedDispatchResolutions++;
 					// Normal verbosity, and NAMED, for the same reason the summary below it is: a flat
 					// rejection total can hide one method fixed and another newly broken in the same
 					// run, so the identity is what a before/after comparison has to diff. A name only
 					// visible under -v is a name the acceptance check does not see.
-					Logger.n("Dispatch resolution rejected: {0} -- the resolved machine never exits, kept the unresolved form",
-						Utils.RemoveNewlines(method));
+					Logger.n("Dispatch resolution rejected: {0} -- {1}, {2}",
+						Utils.RemoveNewlines(method), resolvedFlow == DispatchFlow.NoExit
+							? "the resolved machine never exits" : "resolution introduced a branch with no exit",
+						selected == specialized ? "specialized the fallback" : "kept the unresolved form");
 				}
+			}
+
+			else if (resolvedInstructions.Count(i => i.OpCode.Code == Code.Switch) >= 2 &&
+				resolvedInstructions.Any(i => i.OpCode.Code == Code.Rem_Un)) {
+				// Some chained dispatches survive the ordinary passes without losing an exit.
+				selected = StateMachineTracer.SpecializeFallback(method) ?? resolved;
 			}
 
 			RunFinalPasses(selected);
@@ -818,18 +840,21 @@ namespace de4dot.code {
 		}
 		int numRejectedDispatchResolutions;
 
-		/// <summary>
-		///     Trace the completed candidate exactly the way the end-of-run gate does.
-		///
-		///     Only a <c>Loops</c> verdict rejects. <c>Undecidable</c> means the trace could not judge the
-		///     method, and rejecting on that would discard good resolutions on no evidence.
-		/// </summary>
-		static bool NeverTerminates(MethodDef method) {
+		enum DispatchFlow { Unknown, ExitReachable, ClosedBranch, NoExit }
+
+		static DispatchFlow CheckDispatchFlow(MethodDef method) {
 			try {
-				return StateMachineTracer.Trace(new Blocks(method), method).Verdict == StateMachineTracerResult.Loops;
+				var blocks = new Blocks(method);
+				var verdict = StateMachineTracer.Trace(blocks, method).Verdict;
+				if (verdict == StateMachineTracerResult.Loops)
+					return DispatchFlow.NoExit;
+				if (StateMachineTracer.HasClosedBranch(blocks))
+					return DispatchFlow.ClosedBranch;
+				return verdict == StateMachineTracerResult.ExitReachable
+					? DispatchFlow.ExitReachable : DispatchFlow.Unknown;
 			}
 			catch {
-				return false;	// a diagnostic must never decide the pipeline by throwing
+				return DispatchFlow.Unknown;
 			}
 		}
 
