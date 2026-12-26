@@ -39,6 +39,17 @@ namespace de4dot.blocks.cflow {
 			return target;
 		}
 
+		static bool AllTargetsMatch(Block block, Block fallThrough) {
+			if (block.Targets == null || block.Targets.Count == 0)
+				return false;
+			var destination = SkipNops(fallThrough);
+			foreach (var target in block.Targets) {
+				if (target != fallThrough && SkipNops(target) != destination)
+					return false;
+			}
+			return true;
+		}
+
 		protected override bool Deobfuscate(Block block) {
 			this.block = block;
 			Debug.Assert(blocks != null);
@@ -46,13 +57,17 @@ namespace de4dot.blocks.cflow {
 			if (!block.LastInstr.IsConditionalBranch() && block.LastInstr.OpCode.Code != Code.Switch)
 				return false;
 
-			// Specializing two paths can give a conditional the same successor
-			// on both edges. Consume its operands but keep their side effects.
-			if (block.LastInstr.OpCode.Code != Code.Switch && block.FallThrough != null &&
-				block.Targets?.Count == 1 && SkipNops(block.Targets[0]) == SkipNops(block.FallThrough)) {
+			// A redundant branch still evaluates its operands, which can throw.
+			bool isSwitch = block.LastInstr.OpCode.Code == Code.Switch;
+			if (isSwitch && SuppressDispatchResolution)
+				return false;
+			if (block.FallThrough is Block fall && AllTargetsMatch(block, fall)) {
 				block.LastInstr.Instruction.CalculateStackUsage(out _, out int pops);
 				PopPushedArgs(pops);
-				block.ReplaceBccWithBranch(false);
+				if (isSwitch)
+					block.ReplaceSwitchWithBranch(fall);
+				else
+					block.ReplaceBccWithBranch(false);
 				return true;
 			}
 			instructionEmulator.Initialize(blocks, allBlocks[0] == block);

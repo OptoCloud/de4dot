@@ -303,6 +303,33 @@ namespace de4dot.blocks.tests {
 		}
 
 		[TestMethod]
+		[DataRow(false, false)]
+		[DataRow(true, false)]
+		[DataRow(false, true)]
+		public void SharedSwitchArmsRespectDefaultAndSelectorExceptions(bool distinctDefault, bool suppress) {
+			var method = Fixture();
+			var done = IL.Op(OpCodes.Ret);
+			var fallback = distinctDefault ? IL.Op(OpCodes.Pop) : done;
+			var code = new List<Instruction> {
+				IL.Ldc(42), IL.Ldc(4), IL.Ldarg(method, 0), IL.Op(OpCodes.Div),
+				OpCodes.Switch.ToInstruction(new[] { done, done, done }), fallback
+			};
+			if (distinctDefault) code.AddRange(new[] { IL.Ldc(-1), IL.Op(OpCodes.Ret), done });
+			IL.SetBody(method, code.ToArray());
+			var graph = new Blocks(method);
+			var cleaner = new BlocksCflowDeobfuscator { SuppressDispatchResolution = suppress };
+			cleaner.Initialize(graph);
+			cleaner.Deobfuscate();
+			var run = RunGraph(method, graph, distinctDefault || suppress ? 1 : 0);
+			Assert.AreEqual(42, run(5));
+			Assert.AreEqual(42, run(4));
+			Assert.AreEqual(42, run(2));
+			Assert.AreEqual(distinctDefault ? -1 : 42, run(1));
+			Assert.AreEqual(distinctDefault ? -1 : 42, run(-1));
+			Assert.ThrowsExactly<DivideByZeroException>(() => run(0));
+		}
+
+		[TestMethod]
 		[DataRow(false)]
 		[DataRow(true)]
 		public void RedundantBranchConsumesOperandsButRetainsExceptions(bool comparePair) {
