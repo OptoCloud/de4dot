@@ -202,6 +202,7 @@ namespace de4dot.blocks {
 
 		public void RepartitionBlocks() {
 			MergeNopBlocks();
+			SplitSharedFallbacks();
 			foreach (var scopeBlock in GetAllScopeBlocks(methodBlocks)) {
 				try {
 					scopeBlock.RepartitionBlocks();
@@ -211,6 +212,49 @@ namespace de4dot.blocks {
 					Console.WriteLine("Null ref exception! Invalid metadata token in code? Method: {0:X8}: {1}", method.MDToken.Raw, method.FullName);
 					return;
 				}
+			}
+		}
+
+		// An early arm and a later short-circuit test can share one assignment.
+		// Give the isolated arm its own copy so both decisions can nest normally.
+		void SplitSharedFallbacks() {
+			int budget = 64;
+			foreach (var arm in methodBlocks.GetAllBlocks()) {
+				if (arm.Sources.Count != 3 || !arm.IsFallThrough() || arm.Parent == null ||
+					arm.Instructions.Count > 16 || arm.Instructions.Count > budget || !arm.LastInstr.IsStloc())
+					continue;
+				var join = arm.FallThrough!;
+				var local = Instr.GetLocalVar(Locals, arm.LastInstr);
+				if (join.Parent != arm.Parent || join.Sources.Count < 3 || local == null ||
+					!join.Sources.TrueForAll(b => b.Parent == arm.Parent && b.LastInstr.IsStloc() &&
+						Instr.GetLocalVar(Locals, b.LastInstr) == local) ||
+					!arm.Sources.TrueForAll(b => b.Parent == arm.Parent && b.IsConditionalBranch() && b.Targets?.Count == 1))
+					continue;
+
+				Block? isolated = null;
+				foreach (var source in arm.Sources) {
+					if (arm.Sources.Exists(other => other != source &&
+						(other.FallThrough == source || other.Targets![0] == source ||
+						 source.FallThrough == other || source.Targets![0] == other)))
+						continue;
+					if (isolated != null) {
+						isolated = null;
+						break;
+					}
+					isolated = source;
+				}
+				if (isolated == null || isolated.FallThrough == isolated.Targets![0])
+					continue;
+				var copy = new Block();
+				arm.Parent.Add(copy);
+				foreach (var instr in arm.Instructions)
+					copy.Add(new Instr(instr.Instruction.Clone()));
+				copy.SetNewFallThrough(join);
+				if (isolated.FallThrough == arm)
+					isolated.SetNewFallThrough(copy);
+				else
+					isolated.SetNewTarget(0, copy);
+				budget -= arm.Instructions.Count;
 			}
 		}
 

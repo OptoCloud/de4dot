@@ -35,6 +35,38 @@ namespace de4dot.blocks.tests {
 		[TestMethod]
 		[DataRow(false)]
 		[DataRow(true)]
+		public void SplitOnlyIsolatedFallbackWithMatchingStores(bool sharedStore) {
+			var method = Fixture();
+			var local = method.Body.Variables[0];
+			var fallback = IL.Ldc(30);
+			var join = IL.Ldloc(local);
+			var range = IL.Ldarg(method, 0);
+			var code = new List<Instruction> {
+				IL.Ldarg(method, 0), OpCodes.Brfalse.ToInstruction(fallback),
+				IL.Ldarg(method, 0), IL.Ldc(1), OpCodes.Bne_Un.ToInstruction(range),
+				IL.Ldc(10), IL.Stloc(local), OpCodes.Br.ToInstruction(join),
+				range, IL.Ldc(2), OpCodes.Blt.ToInstruction(fallback),
+				IL.Ldarg(method, 0), IL.Ldc(4), OpCodes.Bgt.ToInstruction(fallback),
+				IL.Ldc(20), IL.Stloc(local)
+			};
+			if (!sharedStore) code.AddRange(new[] { IL.Ldc(1), IL.Ldarg(method, 0), IL.Op(OpCodes.Div), IL.Op(OpCodes.Pop) });
+			code.AddRange(new[] { OpCodes.Br.ToInstruction(join), fallback, IL.Stloc(local), join, IL.Op(OpCodes.Ret) });
+			IL.SetBody(method, code.ToArray());
+			var graph = new Blocks(method);
+			var cleaner = new BlocksCflowDeobfuscator();
+			cleaner.Initialize(graph);
+			cleaner.Deobfuscate();
+			graph.RepartitionBlocks();
+			Assert.AreEqual(sharedStore ? 2 : 1, graph.MethodBlocks.GetAllBlocks().Count(b =>
+				b.FirstInstr.IsLdcI4() && b.FirstInstr.GetLdcI4Value() == 30));
+			var run = RunGraph(method, graph);
+			foreach (int input in new[] { -1, 0, 1, 2, 4, 5 })
+				Assert.AreEqual(input == 1 ? 10 : input >= 2 && input <= 4 ? 20 : 30, run(input));
+		}
+
+		[TestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
 		public void BranchLayoutPreservesUnorderedComparison(bool unordered) {
 			var method = Fixture();
 			var yes = IL.Ldc(1);
