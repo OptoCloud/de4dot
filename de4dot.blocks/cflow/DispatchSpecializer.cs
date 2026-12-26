@@ -103,7 +103,10 @@ namespace de4dot.blocks.cflow {
 			int remaining = Math.Min(8192, originalSize * 3);
 			int switches = 0, remainingTargets = 4096;
 			var visited = new Dictionary<Configuration, Block?>();
-			var shared = new Dictionary<(Block, Block?, Block?, List<Block>?), Block>();
+			var shared = new Dictionary<(Block, Block?, Block?, int), Block>();
+			// Intern ordered prefixes so separately built tables compare by destination,
+			// including repeated labels. Zero denotes an empty table, -1 a folded switch.
+			var prefixes = new Dictionary<(int, Block), int>();
 			var copies = new Dictionary<Block, List<Block>>();
 			var joins = new List<Block>();
 
@@ -124,6 +127,7 @@ namespace de4dot.blocks.cflow {
 				int count = dispatch || guard ? code.Count - 1 : code.Count;
 				Block? fall = null, branch = null;
 				List<Block>? runtimeTargets = null;
+				int table = -1;
 				if (count > 0 && code[count - 1].OpCode.Code is Code.Leave or Code.Leave_S) {
 					var target = source.GetOnlyTarget();
 					if (target == null || source.FallThrough != null) return null;
@@ -160,11 +164,17 @@ namespace de4dot.blocks.cflow {
 							if (pushes != 1) return null;
 							remainingTargets -= source.Targets.Count;
 							runtimeTargets = new List<Block>(source.Targets.Count);
+							table = 0;
 							foreach (var target in source.Targets) {
 								if (target.Parent != source.Parent) return null;
 								var arm = Visit(new Configuration(target, stack, values), depth + 1);
 								if (arm == null) return null;
 								runtimeTargets.Add(arm);
+								var prefix = (table, arm);
+								if (!prefixes.TryGetValue(prefix, out table)) {
+									table = prefixes.Count + 1;
+									prefixes.Add(prefix, table);
+								}
 							}
 							count++; // Retain the switch instruction, which consumes the index.
 						}
@@ -195,7 +205,7 @@ namespace de4dot.blocks.cflow {
 
 				// States that differ only in dead locals can share the same suffix.
 				// Distinct runtime tables may have identical defaults but different arms.
-				var key = (source, fall, branch, runtimeTargets);
+				var key = (source, fall, branch, table);
 				if (!shared.TryGetValue(key, out var copy)) {
 					remaining -= code.Count;
 					if (remaining < 0) return null;

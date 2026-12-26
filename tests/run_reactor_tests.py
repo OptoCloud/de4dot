@@ -330,6 +330,12 @@ EXPECTATIONS = [
     Expectation("runtime_shared_state", body_lacks=["rem.un"],
                 body_pattern=r"(?s)\b(?:blt|bge)(?:\.s)?\s+IL_\w+.*\bswitch\b.*\bswitch\b",
                 il_contains=["ldc.i4.m1"]),
+    # The two states now produce the same default (2 and 14 modulo 6).
+    # Only one table and no redundant sign test should remain.
+    Expectation("runtime_equivalent", body_lacks=["rem.un", "blt", "bge"],
+                source=lambda: (FIXTURES / "runtime_shared_state.il").read_text()
+                    .replace("ldc.i4.s 18", "ldc.i4.2\n      mul\n      ldc.i4.s 17"),
+                switch_returns=([0, 1, 2], -1)),
     Expectation("runtime_shifted", body_lacks=["rem.un"],
                 source=lambda: (FIXTURES / "runtime_shared_state.il").read_text()
                     .replace("switch (FIRST", "ldc.i4.1\n      sub\n      switch (FIRST"),
