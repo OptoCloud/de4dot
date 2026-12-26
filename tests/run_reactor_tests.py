@@ -58,7 +58,7 @@ class Expectation:
 
     def __init__(self, name, outcome=None, resolved=None, switch_gone=None, calls=None,
                  source=None, log_contains=(), log_lacks=(), body_lacks=(), il_contains=(),
-                 il_lacks=(), blobs=None, files_written=(), body_pattern=None):
+                 il_lacks=(), blobs=None, files_written=(), body_pattern=None, switch_returns=None):
         self.name = name
         self.outcome = outcome            # substring expected in the resolver's outcome line
         self.resolved = resolved          # True: it applied a plan; False: it must not have
@@ -70,6 +70,7 @@ class Expectation:
         self.source = source
         self.log_contains = log_contains  # substrings de4dot's output must contain
         self.log_lacks = log_lacks        # substrings it must not
+        self.switch_returns = switch_returns
         self.body_pattern = body_pattern
         self.body_lacks = body_lacks      # opcodes/text that must be gone from Target::Run
         self.il_contains = il_contains    # text that must survive anywhere in the output module
@@ -324,6 +325,12 @@ EXPECTATIONS = [
     # is whether any value the machine can produce selects it -- which is the distinction a plain
     # reachability walk cannot make, and the reason one was tried and reverted.
 
+    Expectation("runtime_default", body_lacks=["rem.un"], switch_returns=([0, 1, 2], -1)),
+    Expectation("runtime_argument", body_lacks=["rem.un"], switch_returns=([0, 1, 2], -1),
+                source=lambda: (FIXTURES / "runtime_default.il").read_text()
+                    .replace("Run()", "Run(int32)")
+                    .replace("ldloc.1", "ldarg.0")),
+
     # Neither version has a reachable exit. Preserve the original A -> B -> A cycle.
     Expectation("dead_exit_constant_states",
                 log_lacks=["Dispatch resolution rejected"], calls=["A", "B"],
@@ -510,6 +517,39 @@ OUTCOME_RE = re.compile(r"relational: outcome=(\w+)")
 RESOLVED_RE = re.compile(r"XOR-switch relational: resolved (\d+) (?:edge|step)")
 
 
+def check_switch_returns(body, cases, default):
+    """Follow the branches of a single switch whose arms return small integer literals."""
+    code = re.findall(r"(IL_\w+):\s+([\w.]+)\s*(.*?)(?=\s*IL_\w+:|\Z)", body, re.S)
+    labels = {label: i for i, (label, _, _) in enumerate(code)}
+    sites = [i for i, (_, op, _) in enumerate(code) if op == "switch"]
+    if len(sites) != 1:
+        return [f"expected one runtime switch, found {len(sites)}"]
+    site = sites[0]
+    targets = re.findall(r"IL_\w+", code[site][2])
+    if len(targets) != len(cases):
+        return [f"wrong number of switch arms: {targets}"]
+    for index in [-1, *range(len(cases)), len(cases)]:
+        valid = 0 <= index < len(cases)
+        pos = labels.get(targets[index]) if valid else site + 1
+        expected = cases[index] if valid else default
+        seen = set()
+        while pos is not None and pos < len(code) and pos not in seen:
+            seen.add(pos)
+            _, op, arg = code[pos]
+            if op in ("br", "br.s"):
+                pos = labels.get(arg.strip())
+            elif op == "nop":
+                pos += 1
+            else:
+                literal = "ldc.i4.m1" if expected == -1 else f"ldc.i4.{expected}"
+                if op == literal and pos + 1 < len(code) and code[pos + 1][1] == "ret":
+                    break
+                return [f"selection {index} should return {expected}, reached {op}"]
+        else:
+            return [f"selection {index} loops or has a missing target"]
+    return []
+
+
 def run_fixture(exp: Expectation, ilasm: Path, ildasm: Path | None, de4dot: list[str],
                 workdir: Path) -> list[str]:
     """Returns a list of failure descriptions; empty means the fixture passed."""
@@ -582,7 +622,7 @@ def run_fixture(exp: Expectation, ilasm: Path, ildasm: Path | None, de4dot: list
                 if text in full:
                     failures.append(f"expected {text!r} to be gone from the output module")
 
-    if exp.switch_gone is not None or exp.calls is not None or exp.body_lacks or exp.body_pattern:
+    if exp.switch_gone is not None or exp.calls is not None or exp.body_lacks or exp.body_pattern or exp.switch_returns:
         body = disassemble_run(out, workdir, exp.name, ildasm)
         if body is None:
             failures.append("could not read Target::Run back out of the output")
@@ -593,6 +633,8 @@ def run_fixture(exp: Expectation, ilasm: Path, ildasm: Path | None, de4dot: list
                 got = re.findall(r"Marker::(\w+)\(\)", body)
                 if got != exp.calls:
                     failures.append(f"payload sequence is {got}, expected {exp.calls}")
+            if exp.switch_returns:
+                failures.extend(check_switch_returns(body, *exp.switch_returns))
             if exp.body_pattern and not re.search(exp.body_pattern, body):
                 failures.append(f"unexpected Target::Run control flow:\n{body}")
             for text in exp.body_lacks:
@@ -618,7 +660,7 @@ def disassemble_run(dll: Path, workdir: Path, name: str, ildasm: Path | None) ->
     text = disassemble(dll, workdir, name, ildasm)
     if text is None:
         return None
-    match = re.search(r"\.method[^{]*?Run\(\)[^{]*?\{(.*?)\n  \}", text, re.S)
+    match = re.search(r"\.method[^{]*?Run\((?:int32(?:\s+\w+)?)?\)[^{]*?\{(.*?)\n  \}", text, re.S)
     return match.group(1) if match else None
 
 
