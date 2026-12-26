@@ -12,9 +12,9 @@ namespace de4dot.blocks.tests {
 			return RunGraph(method, graph);
 		}
 
-		static Func<int, int> RunGraph(MethodDef method, Blocks graph) {
+		static Func<int, int> RunGraph(MethodDef method, Blocks graph, int expectedSwitches = 0) {
 			graph.GetCode(out var code, out var handlers);
-			Assert.IsFalse(code.Any(i => i.OpCode == OpCodes.Switch));
+			Assert.AreEqual(expectedSwitches, code.Count(i => i.OpCode == OpCodes.Switch));
 			Assert.AreEqual(method.Body.ExceptionHandlers.Count, handlers.Count);
 			DotNetUtils.RestoreBody(method, code, handlers);
 			new AssemblyDefUser(Guid.NewGuid().ToString("N")).Modules.Add(method.Module);
@@ -230,6 +230,71 @@ namespace de4dot.blocks.tests {
 				TryStart = start, TryEnd = handler, HandlerStart = handler, HandlerEnd = after,
 			});
 			Assert.AreEqual(42, Compile(method)(0));
+		}
+
+		[TestMethod]
+		public void RuntimeDefaultUsesTheFullStateThatEnteredTheCase() {
+			var method = Fixture();
+			var local = method.Body.Variables[0];
+			var negative = IL.Ldc(22);
+			var dispatch = IL.Ldc(17);
+			var read = IL.Ldloc(local);
+			var choose = IL.Ldarg(method, 0);
+			var other = IL.Ldc(-1);
+			var first = IL.Ldc(0);
+			var second = IL.Ldc(1);
+			var third = IL.Ldc(2);
+			IL.SetBody(method, IL.Ldarg(method, 0), IL.Ldc(0), OpCodes.Blt.ToInstruction(negative),
+				IL.Ldc(17), OpCodes.Br.ToInstruction(dispatch), negative,
+				dispatch, IL.Op(OpCodes.Xor), IL.Op(OpCodes.Dup), IL.Stloc(local), IL.Ldc(6), IL.Op(OpCodes.Rem_Un),
+				OpCodes.Switch.ToInstruction(new[] { read, choose, other, first, second, third }),
+				OpCodes.Br.ToInstruction(other),
+				read, IL.Ldc(16), IL.Op(OpCodes.Xor), OpCodes.Br.ToInstruction(dispatch),
+				choose, OpCodes.Switch.ToInstruction(new[] { first, second, third }),
+				IL.Ldloc(local), IL.Ldc(18), IL.Op(OpCodes.Xor), OpCodes.Br.ToInstruction(dispatch),
+				other, IL.Op(OpCodes.Ret), first, IL.Op(OpCodes.Ret), second, IL.Op(OpCodes.Ret),
+				third, IL.Op(OpCodes.Ret));
+			var graph = new Blocks(method);
+			Assert.IsTrue(StateMachineTracer.TrySpecializeAndClean(graph));
+			var run = RunGraph(method, graph, 2);
+			foreach (int x in new[] { int.MinValue, -1, 0, 1, 2, 3, int.MaxValue })
+				Assert.AreEqual(x < 0 ? 1 : x < 3 ? x : -1, run(x), $"input {x}");
+		}
+
+		[TestMethod]
+		public void RuntimeTablesWithEqualDefaultsKeepDistinctNumberedArms() {
+			var method = Fixture();
+			var local = method.Body.Variables[0];
+			var second = IL.Ldc(1);
+			var select = IL.Ldarg(method, 0);
+			var dispatch = IL.Ldloc(local);
+			var firstResult = IL.Ldc(10);
+			var secondResult = IL.Ldc(20);
+			IL.SetBody(method, IL.Ldarg(method, 0), OpCodes.Brtrue.ToInstruction(second),
+				IL.Ldc(0), IL.Stloc(local), OpCodes.Br.ToInstruction(select),
+				second, IL.Stloc(local), select, OpCodes.Switch.ToInstruction(new[] { dispatch, dispatch }),
+				IL.Ldc(-1), IL.Op(OpCodes.Ret), dispatch,
+				OpCodes.Switch.ToInstruction(new[] { firstResult, secondResult }),
+				IL.Ldc(-2), IL.Op(OpCodes.Ret), firstResult, IL.Op(OpCodes.Ret), secondResult, IL.Op(OpCodes.Ret));
+			var graph = new Blocks(method);
+			Assert.IsTrue(StateMachineTracer.TrySpecializeDispatch(graph));
+			var run = RunGraph(method, graph, 2);
+			Assert.AreEqual(10, run(0));
+			Assert.AreEqual(20, run(1));
+			Assert.AreEqual(-1, run(2));
+		}
+
+		[TestMethod]
+		public void RuntimeArmCycleRejectsTheEntirePlan() {
+			var method = Fixture();
+			var choose = IL.Ldarg(method, 0);
+			IL.SetBody(method, IL.Ldc(0), OpCodes.Switch.ToInstruction(new[] { choose }),
+				IL.Ldc(9), IL.Op(OpCodes.Ret), choose, OpCodes.Switch.ToInstruction(new[] { choose }),
+				IL.Ldc(8), IL.Op(OpCodes.Ret));
+			var graph = new Blocks(method);
+			var original = graph.MethodBlocks.GetAllBlocks();
+			Assert.IsFalse(StateMachineTracer.TrySpecializeDispatch(graph));
+			CollectionAssert.AreEqual(original, graph.MethodBlocks.GetAllBlocks());
 		}
 
 		[TestMethod]

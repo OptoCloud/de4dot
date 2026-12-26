@@ -325,6 +325,11 @@ EXPECTATIONS = [
     # is whether any value the machine can produce selects it -- which is the distinction a plain
     # reachability walk cannot make, and the reason one was tried and reverted.
 
+    # Both full states choose the same runtime switch. The default must
+    # still depend on the sign of the input after the outer dispatch folds.
+    Expectation("runtime_shared_state", body_lacks=["rem.un"],
+                body_pattern=r"(?s)\b(?:blt|bge)(?:\.s)?\s+IL_\w+.*\bswitch\b.*\bswitch\b",
+                il_contains=["ldc.i4.m1"]),
     Expectation("runtime_default", body_lacks=["rem.un"], switch_returns=([0, 1, 2], -1)),
     # A payload before the selector must run once, and the unmatched
     # selection must still see the state that entered this case.
