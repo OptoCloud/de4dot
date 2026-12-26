@@ -143,6 +143,99 @@ namespace de4dot.blocks.tests {
 		}
 
 		[TestMethod]
+		public void AnIndirectWriteCanChangeTheSelectedArm() {
+			var method = IL.StaticMethod(IL.Module(), int32Locals: 1);
+			var state = method.Body.Variables[0];
+			var spin = OpCodes.Nop.ToInstruction();
+			var ret = OpCodes.Ret.ToInstruction();
+			var write = IL.Ldc(1);
+			IL.SetBody(method,
+				OpCodes.Ldloca.ToInstruction(state),
+				IL.Ldc(0), IL.Stloc(state),
+				OpCodes.Br.ToInstruction(write),
+				write, OpCodes.Stind_I4.ToInstruction(),
+				OpCodes.Ldloc.ToInstruction(state), OpCodes.Switch.ToInstruction(new[] { spin, ret }),
+				spin, OpCodes.Br.ToInstruction(spin),
+				ret);
+			Assert.AreEqual(StateMachineTracerResult.ExitReachable, Trace(method));
+		}
+
+		[TestMethod]
+		public void AnIndirectWriteCanChangeAnArgumentInTheSameBlock() {
+			var method = IL.StaticMethod(IL.Module(), int32Params: 1);
+			var arg = method.Parameters[0];
+			var spin = OpCodes.Nop.ToInstruction();
+			var ret = OpCodes.Ret.ToInstruction();
+			IL.SetBody(method,
+				OpCodes.Ldarga_S.ToInstruction(arg),
+				IL.Ldc(0), OpCodes.Starg_S.ToInstruction(arg),
+				IL.Ldc(1), OpCodes.Stind_I4.ToInstruction(),
+				IL.Ldarg(method, 0), OpCodes.Switch.ToInstruction(new[] { spin, ret }),
+				spin, OpCodes.Br.ToInstruction(spin),
+				ret);
+			Assert.AreEqual(StateMachineTracerResult.ExitReachable, Trace(method));
+		}
+
+		[TestMethod]
+		public void AnIndirectWritePreservesAnUnaliasedState() {
+			var method = IL.StaticMethod(IL.Module(), int32Locals: 2);
+			var state = method.Body.Variables[0];
+			var other = method.Body.Variables[1];
+			var spin = OpCodes.Nop.ToInstruction();
+			var ret = OpCodes.Ret.ToInstruction();
+			IL.SetBody(method,
+				OpCodes.Ldloca_S.ToInstruction(other),
+				IL.Ldc(0), IL.Stloc(state),
+				IL.Ldc(1), OpCodes.Stind_I4.ToInstruction(),
+				OpCodes.Ldloc.ToInstruction(state), OpCodes.Switch.ToInstruction(new[] { spin, ret }),
+				spin, OpCodes.Br.ToInstruction(spin),
+				ret);
+			Assert.AreEqual(StateMachineTracerResult.Loops, Trace(method));
+		}
+
+		[TestMethod]
+		public void AnAddressTakenOnlyInACatchCanChangeTheSelectedArm() {
+			var module = IL.Module();
+			var method = IL.StaticMethod(module, int32Locals: 1);
+			var state = method.Body.Variables[0];
+			var start = OpCodes.Nop.ToInstruction();
+			var handler = OpCodes.Pop.ToInstruction();
+			var spin = OpCodes.Nop.ToInstruction();
+			var ret = OpCodes.Ret.ToInstruction();
+			var leave = OpCodes.Leave.ToInstruction(ret);
+			IL.SetBody(method,
+				start, OpCodes.Br.ToInstruction(start),
+				handler, OpCodes.Ldloca.ToInstruction(state),
+				IL.Ldc(0), IL.Stloc(state), IL.Ldc(1), OpCodes.Stind_I4.ToInstruction(),
+				IL.Ldloc(state), OpCodes.Switch.ToInstruction(new[] { spin, leave }),
+				spin, OpCodes.Br.ToInstruction(spin),
+				leave, ret);
+			method.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch) {
+				CatchType = module.CorLibTypes.Object.TypeDefOrRef,
+				TryStart = start, TryEnd = handler, HandlerStart = handler, HandlerEnd = ret,
+			});
+			Assert.AreEqual(StateMachineTracerResult.ExitReachable, Trace(method));
+		}
+
+		[TestMethod]
+		public void DroppingAnOverBudgetStackCannotProveALoop() {
+			var method = IL.StaticMethod(IL.Module());
+			var instructions = IL.List();
+			for (int i = 0; i < 17; i++)
+				instructions.Add(IL.Ldc(i));
+			var drain = OpCodes.Pop.ToInstruction();
+			instructions.Add(OpCodes.Br.ToInstruction(drain));
+			instructions.Add(drain);
+			for (int i = 1; i < 17; i++)
+				instructions.Add(OpCodes.Pop.ToInstruction());
+			var spin = OpCodes.Nop.ToInstruction();
+			instructions.Add(spin);
+			instructions.Add(OpCodes.Br.ToInstruction(spin));
+			IL.SetBody(method, instructions.ToArray());
+			Assert.AreEqual(StateMachineTracerResult.Undecidable, Trace(method));
+		}
+
+		[TestMethod]
 		public void AnUnknownSwitchOperandExploresEveryArm() {
 			var module = IL.Module();
 			var method = IL.StaticMethod(module, int32Params: 1);
