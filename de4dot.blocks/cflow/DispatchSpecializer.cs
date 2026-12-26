@@ -152,8 +152,12 @@ namespace de4dot.blocks.cflow {
 							// A runtime selector can be reached with different dispatch
 							// locals. Preserve its switch and specialize every arm, including
 							// the default below, with the state from this particular visit.
-							if (count == 0 || !(code[count - 1].IsLdarg() || code[count - 1].IsLdloc()) ||
-								source.Targets.Count > remainingTargets) return null;
+							// Keep the entire selector computation, including checked
+							// arithmetic and calls. An index supplied on an incoming
+							// edge may belong to another dispatcher, so decline it.
+							if (count == 0 || source.Targets.Count > remainingTargets) return null;
+							code[count - 1].Instruction.CalculateStackUsage(out int pushes, out _);
+							if (pushes != 1) return null;
 							remainingTargets -= source.Targets.Count;
 							runtimeTargets = new List<Block>(source.Targets.Count);
 							foreach (var target in source.Targets) {

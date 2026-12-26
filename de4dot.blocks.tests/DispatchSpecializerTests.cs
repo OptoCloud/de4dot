@@ -233,7 +233,12 @@ namespace de4dot.blocks.tests {
 		}
 
 		[TestMethod]
-		public void RuntimeDefaultUsesTheFullStateThatEnteredTheCase() {
+		[DataRow(0, false)]
+		[DataRow(1, false)]
+		[DataRow(-2, false)]
+		[DataRow(int.MaxValue, false)]
+		[DataRow(1, true)]
+		public void RuntimeDefaultUsesTheFullStateThatEnteredTheCase(int offset, bool overflowChecked) {
 			var method = Fixture();
 			var local = method.Body.Variables[0];
 			var negative = IL.Ldc(22);
@@ -254,11 +259,47 @@ namespace de4dot.blocks.tests {
 				IL.Ldloc(local), IL.Ldc(18), IL.Op(OpCodes.Xor), OpCodes.Br.ToInstruction(dispatch),
 				other, IL.Op(OpCodes.Ret), first, IL.Op(OpCodes.Ret), second, IL.Op(OpCodes.Ret),
 				third, IL.Op(OpCodes.Ret));
+			if (offset != 0) {
+				// Compilers normalize a range of labels before the runtime switch.
+				var code = method.Body.Instructions;
+				int pos = code.IndexOf(choose) + 1;
+				code.Insert(pos, IL.Ldc(offset));
+				code.Insert(pos + 1, IL.Op(overflowChecked ? OpCodes.Sub_Ovf : OpCodes.Sub));
+				method.Body.UpdateInstructionOffsets();
+			}
 			var graph = new Blocks(method);
 			Assert.IsTrue(StateMachineTracer.TrySpecializeAndClean(graph));
 			var run = RunGraph(method, graph, 2);
-			foreach (int x in new[] { int.MinValue, -1, 0, 1, 2, 3, int.MaxValue })
-				Assert.AreEqual(x < 0 ? 1 : x < 3 ? x : -1, run(x), $"input {x}");
+			foreach (int x in new[] { int.MinValue, -3, -2, -1, 0, 1, 2, 3, 4, int.MaxValue }) {
+				if (overflowChecked && (long)x - offset < int.MinValue) {
+					Assert.ThrowsExactly<OverflowException>(() => run(x));
+					continue;
+				}
+				int index = unchecked(x - offset);
+				Assert.AreEqual((uint)index < 3 ? index : x < 0 ? 1 : -1, run(x), $"input {x}");
+			}
+		}
+
+		[TestMethod]
+		public void ComputedSelectorKeepsTheCallAndTheValueUnderItsIndex() {
+			var method = Fixture();
+			var selector = IL.StaticMethod(method.Module, int32Params: 1, name: "Select", declaringType: method.DeclaringType);
+			selector.MethodSig.RetType = method.Module.CorLibTypes.Int32;
+			IL.SetBody(selector, IL.Ldc(1), IL.Ldarg(selector, 0), IL.Op(OpCodes.Div), IL.Op(OpCodes.Ret));
+			var start = IL.Ldc(40);
+			var zero = IL.Ldc(1);
+			var one = IL.Ldc(2);
+			IL.SetBody(method, IL.Ldc(0), OpCodes.Switch.ToInstruction(new[] { start }),
+				IL.Ldc(-1), IL.Op(OpCodes.Ret), start, IL.Ldarg(method, 0), OpCodes.Call.ToInstruction(selector),
+				OpCodes.Switch.ToInstruction(new[] { zero, one }), IL.Op(OpCodes.Ret),
+				zero, IL.Op(OpCodes.Add), IL.Op(OpCodes.Ret), one, IL.Op(OpCodes.Add), IL.Op(OpCodes.Ret));
+			var graph = new Blocks(method);
+			Assert.IsTrue(StateMachineTracer.TrySpecializeAndClean(graph));
+			var run = RunGraph(method, graph, 1);
+			Assert.AreEqual(40, run(-1));
+			Assert.AreEqual(41, run(2));
+			Assert.AreEqual(42, run(1));
+			Assert.ThrowsExactly<DivideByZeroException>(() => run(0));
 		}
 
 		[TestMethod]
