@@ -27,14 +27,19 @@ namespace de4dot.code.deobfuscators {
 		ModuleDef module;
 		MethodCollection removedMethods;
 		Dictionary<MethodDef, bool> possiblyUnusedMethods = new Dictionary<MethodDef, bool>();
+		readonly Dictionary<UTF8String, List<MethodDef>> byName = new();
 		Stack<MethodDef> notUnusedStack = new Stack<MethodDef>();
 
 		public UnusedMethodsFinder(ModuleDef module, IEnumerable<MethodDef> possiblyUnusedMethods, MethodCollection removedMethods) {
 			this.module = module;
 			this.removedMethods = removedMethods;
 			foreach (var method in possiblyUnusedMethods) {
-				if (method != module.ManagedEntryPoint && !removedMethods.Exists(method))
-					this.possiblyUnusedMethods[method] = true;
+				if (method == module.ManagedEntryPoint || removedMethods.Exists(method))
+					continue;
+				this.possiblyUnusedMethods[method] = true;
+				if (!byName.TryGetValue(method.Name, out var group))
+					byName.Add(method.Name, group = new List<MethodDef>());
+				group.Add(method);
 			}
 		}
 
@@ -67,6 +72,13 @@ namespace de4dot.code.deobfuscators {
 
 			foreach (var instr in method.Body.Instructions) {
 				switch (instr.OpCode.Code) {
+				case Code.Ldstr:
+					// A reflection lookup can keep a wrapper live without a call operand.
+					if (instr.Operand is string name && byName.TryGetValue(name, out var group)) {
+						foreach (var candidate in group)
+							notUnusedStack.Push(candidate);
+					}
+					continue;
 				case Code.Call:
 				case Code.Calli:
 				case Code.Callvirt:
@@ -79,11 +91,12 @@ namespace de4dot.code.deobfuscators {
 					continue;
 				}
 
-				var calledMethod = DotNetUtils.GetMethod2(module, instr.Operand as IMethod);
-				if (calledMethod == null)
+				if (instr.Operand is not IMethod reference || reference.MethodSig == null || !byName.ContainsKey(reference.Name))
 					continue;
-				if (possiblyUnusedMethods.ContainsKey(calledMethod))
-					notUnusedStack.Push(calledMethod);
+				foreach (var target in DotNetUtils.PossibleMethodTargets(module, reference)) {
+					if (possiblyUnusedMethods.ContainsKey(target))
+						notUnusedStack.Push(target);
+				}
 			}
 		}
 	}
