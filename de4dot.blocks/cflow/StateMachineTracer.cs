@@ -42,7 +42,7 @@ namespace de4dot.blocks.cflow {
 		/// </summary>
 		Loops,
 
-		/// <summary>Not decidable: a transition or condition is not a known constant. Not judged.</summary>
+		/// <summary>Exploration was incomplete and did not establish a reachable exit.</summary>
 		Undecidable,
 	}
 
@@ -85,27 +85,83 @@ namespace de4dot.blocks.cflow {
 	///     genuinely looping method look terminating, and missing a bad resolution is the failure this
 	///     is allowed to have. Rejecting a good one is not.
 	///
-	///     Undecidable therefore means one thing only: a budget ran out, so the set was never
-	///     completed and neither conclusion is available.
+	///     A budget limit or failed emulation can prevent exploration from completing. In that
+	///     case the absence of a reachable exit only warrants Undecidable.
 	/// </summary>
-	public static class StateMachineTracer {
+	public static partial class StateMachineTracer {
+		/// <summary>
+		/// Does one branch reach a normal terminal while another enters a region with
+		/// no path to any terminal? This is structural, not proof a branch is feasible.
+		/// Ignore detached blocks. Treat terminal instructions, including throw, as
+		/// exits. Exception transfers are outside this normal-flow comparison.
+		/// </summary>
+		public static bool HasClosedBranch(Blocks blocks) {
+			var all = blocks.MethodBlocks.GetAllBlocks();
+			if (all.Count < 2)
+				return false;
+			var reached = new HashSet<Block>();
+			var pending = new Stack<Block>();
+			var terminals = new Stack<Block>();
+			pending.Push(all[0]);
+			while (pending.Count > 0) {
+				var block = pending.Pop();
+				if (!reached.Add(block))
+					continue;
+				if (block.FallThrough == null && !(block.Targets?.Count > 0))
+					terminals.Push(block);
+				foreach (var target in block.GetTargets())
+					pending.Push(target);
+			}
+			if (terminals.Count == 0)
+				return false; // Whole-method nontermination belongs to Trace.
+			// Remove every reachable block that can get to any terminal.
+			while (terminals.Count > 0) {
+				var block = terminals.Pop();
+				if (!reached.Remove(block))
+					continue;
+				foreach (var predecessor in block.Sources)
+					terminals.Push(predecessor);
+			}
+			return reached.Count != 0;
+		}
+
 		// Caps. Exhausting any of them yields Undecidable rather than a conclusion drawn from a partial
 		// exploration, which would be a guess wearing a proof's clothes.
 		const int MaxConfigurations = 4096;
 		const int MaxStackDepth = 16;
 		const int MaxTrackedLocals = 16;
 
-		/// <summary>An abstract evaluation stack/local slot: a known int32, or unknown.</summary>
+		enum SlotKind : byte {
+			/// <summary>Nothing is known, not even the width.</summary>
+			Unknown,
+			/// <summary>An int32 whose bits are not known.</summary>
+			UnknownInt32,
+			/// <summary>An int32 with every bit known.</summary>
+			Known,
+		}
+
+		/// <summary>
+		///     An abstract evaluation stack/local slot: a known int32, an int32 of unknown value, or
+		///     something of unknown type.
+		///
+		///     The two unknowns are kept apart because they emulate differently. An unknown int32
+		///     still folds (<c>x &amp; 0</c>, <c>x - x</c>, <c>conv.u8</c> zeroing the upper half),
+		///     whereas an untyped unknown may be an int64 or a native int, where assuming 32 bits
+		///     would fabricate a constant.
+		/// </summary>
 		readonly struct Slot : IEquatable<Slot> {
 			public readonly int Value;
-			public readonly bool Known;
-			Slot(int value, bool known) { Value = value; Known = known; }
-			public static readonly Slot Unknown = new Slot(0, false);
-			public static Slot Of(int value) => new Slot(value, true);
-			public bool Equals(Slot other) => Known == other.Known && (!Known || Value == other.Value);
+			public readonly SlotKind Kind;
+			Slot(int value, SlotKind kind) { Value = value; Kind = kind; }
+			public static readonly Slot Unknown = new Slot(0, SlotKind.Unknown);
+			public static readonly Slot UnknownInt32 = new Slot(0, SlotKind.UnknownInt32);
+			public static Slot Of(int value) => new Slot(value, SlotKind.Known);
+			public bool Known => Kind == SlotKind.Known;
+			public bool Equals(Slot other) => Kind == other.Kind && Value == other.Value;
 			public override bool Equals(object? obj) => obj is Slot other && Equals(other);
-			public override int GetHashCode() => Known ? Value : -1;
-			public override string ToString() => Known ? Value.ToString() : "?";
+			public override int GetHashCode() => Kind == SlotKind.Known ? Value : unchecked((int)0x9E3779B9 * ((int)Kind + 1));
+			public override string ToString() =>
+				Kind == SlotKind.Known ? Value.ToString() : Kind == SlotKind.UnknownInt32 ? "?i4" : "?";
 		}
 
 		/// <summary>
@@ -167,8 +223,28 @@ namespace de4dot.blocks.cflow {
 			if (localCount > MaxTrackedLocals)
 				localCount = MaxTrackedLocals;
 
+			// An address may survive a direct assignment and cross block boundaries. Inspect
+			// the live graph, since this can be a rewrite that isn't in method.Body yet.
+			var addressed = new HashSet<Local>();
+			var addressedArgs = new HashSet<Parameter>();
+			foreach (var block in all) {
+				foreach (var instr in block.Instructions) {
+					if ((instr.OpCode.Code == Code.Ldloca || instr.OpCode.Code == Code.Ldloca_S) &&
+						instr.Instruction.Operand is Local local)
+						addressed.Add(local);
+					if ((instr.OpCode.Code == Code.Ldarga || instr.OpCode.Code == Code.Ldarga_S) &&
+						instr.Instruction.Operand is Parameter arg)
+						addressedArgs.Add(arg);
+				}
+			}
+
+			var variables = method.Body?.Variables;
+			var finallyWrites = new Dictionary<TryHandlerBlock, bool[]?>();
+
 			var seen = new HashSet<Configuration>();
-			var work = new Stack<Configuration>();
+			// A counter on a back edge can generate a fresh configuration on every visit.
+			// Search by distance so that one such path cannot starve a nearby exit.
+			var work = new Queue<Configuration>();
 			// Set when a configuration was discarded rather than explored. The set is then incomplete,
 			// so the absence of an exit in it proves nothing and Loops must not be reported.
 			bool incomplete = false;
@@ -180,12 +256,17 @@ namespace de4dot.blocks.cflow {
 					return;
 				}
 				var config = new Configuration(block, stack, locals);
+				if (seen.Count >= MaxConfigurations) {
+					if (!seen.Contains(config))
+						incomplete = true;
+					return;
+				}
 				if (seen.Add(config))
-					work.Push(config);
+					work.Enqueue(config);
 			}
 
-			// Entering a protected region makes its handlers reachable. Handlers are not part of the
-			// GetAllBlocks() walk and no branch may transfer into one, so without scheduling them a
+			// Entering a protected region makes its handlers reachable. Normal control-flow edges
+			// cannot transfer into a handler, so without scheduling them a
 			// method whose only `ret`/`throw` sits in a catch or finally looks like it can never exit
 			// -- and this would answer Loops, which the caller acts on by discarding a good rewrite.
 			var handlerEntries = new List<Block>();
@@ -206,12 +287,8 @@ namespace de4dot.blocks.cflow {
 				noLocals[i] = Slot.Unknown;
 			Schedule(all[0], new Slot[0], noLocals);
 
-			int explored = 0;
 			while (work.Count > 0) {
-				if (++explored > MaxConfigurations)
-					return result;			// never completed the set: Undecidable, not a conclusion
-
-				var config = work.Pop();
+				var config = work.Dequeue();
 				var instrs = config.Block.Instructions;
 				int end = instrs.Count;
 
@@ -255,12 +332,12 @@ namespace de4dot.blocks.cflow {
 				int emulateTo = endsInSwitch ? end - 1 : end;
 
 				Slot[] outStack, outLocals;
-				bool emulated = TryEmulate(method, config, instrs, emulateTo, localCount,
+				bool emulated = TryEmulate(method, config, instrs, emulateTo, localCount, addressed, addressedArgs,
 					out outStack, out outLocals);
 				if (!emulated) {
-					// Could not model it. Widen instead of stopping: everything unknown, every
-					// successor scheduled. That keeps the set an over-approximation, which is the only
-					// property a Loops verdict depends on.
+					// Keep searching for exits, but a discarded stack (including a stack over
+					// budget) cannot establish that every configuration has been explored.
+					incomplete = true;
 					ScheduleAllSuccessors(config.Block, Schedule, new Slot[0], AllUnknown(localCount));
 					continue;
 				}
@@ -292,7 +369,15 @@ namespace de4dot.blocks.cflow {
 					continue;
 				}
 
-				Schedule(config.Block.GetOnlyTarget(), outStack, outLocals);
+				var target = config.Block.GetOnlyTarget();
+				if (end > 0 && instrs[end - 1].IsLeave()) {
+					// A leave clears the evaluation stack. Any finally it crosses runs before the
+					// target; the handler is explored separately, so the values it writes cannot be
+					// recovered here -- but which locals it can write can, and only those widen.
+					outStack = Array.Empty<Slot>();
+					outLocals = LocalsAfterLeave(config.Block, target, outLocals, variables, addressed, finallyWrites);
+				}
+				Schedule(target, outStack, outLocals);
 			}
 
 			// No exit anywhere in the set -- but that only proves anything if the set is complete.
@@ -314,6 +399,87 @@ namespace de4dot.blocks.cflow {
 					return true;
 			}
 			return false;
+		}
+
+		/// <summary>
+		///     The locals as the target of a <c>leave</c> sees them: every finally of every try
+		///     region the leave exits has run in between, so each local one of them may write is
+		///     unknown. The rest keep their pre-leave value.
+		/// </summary>
+		static Slot[] LocalsAfterLeave(Block source, Block? target, Slot[] locals, IList<Local>? variables,
+				HashSet<Local> addressed, Dictionary<TryHandlerBlock, bool[]?> cache) {
+			Slot[]? result = null;
+			for (var scope = source.Parent; scope != null; scope = scope.Parent) {
+				if (scope is not TryBlock region)
+					continue;
+				for (var enclosing = target?.Parent; enclosing != null; enclosing = enclosing.Parent) {
+					if (enclosing == region)
+						return result ?? locals; // All outer regions are shared too.
+				}
+				foreach (var handler in region.TryHandlerBlocks) {
+					if (handler.HandlerType != ExceptionHandlerType.Finally)
+						continue;
+					if (!cache.TryGetValue(handler, out var written)) {
+						written = FindLocalsWrittenBy(handler, locals.Length, variables, addressed);
+						cache[handler] = written;
+					}
+					if (written is null)
+						return AllUnknown(locals.Length);
+					for (int i = 0; i < written.Length; i++) {
+						if (!written[i] || locals[i].Kind == SlotKind.Unknown)
+							continue;
+						result ??= (Slot[])locals.Clone();
+						result[i] = Slot.Unknown;
+					}
+				}
+			}
+			return result ?? locals;
+		}
+
+		/// <summary>
+		///     Which tracked locals code anywhere inside <paramref name="handler"/> may write,
+		///     including code in regions nested in it. Null means any of them.
+		///
+		///     A local changes only through <c>stloc</c> or through its address. A handler that
+		///     takes an address is charged with writing that local; one that can store through a
+		///     pointer or call out is charged with every local whose address is taken anywhere in
+		///     the method, since the pointer may have been created before the handler ran.
+		/// </summary>
+		static bool[]? FindLocalsWrittenBy(TryHandlerBlock handler, int localCount, IList<Local>? variables,
+				HashSet<Local> addressed) {
+			if (variables is null)
+				return null;
+			var written = new bool[localCount];
+			bool Mark(Local? local) {
+				int index = local is null ? -1 : variables.IndexOf(local);
+				if (index < 0)
+					return false; // Not a local this method declares: nothing can be ruled out.
+				if (index < localCount)
+					written[index] = true;
+				return true;
+			}
+
+			// The parser nests handler bodies, filters and inner regions in BaseBlocks.
+			foreach (var block in handler.GetAllBlocks()) {
+				foreach (var instr in block.Instructions) {
+					var code = instr.OpCode.Code;
+					if (instr.IsStloc()) {
+						if (!Mark(instr.Instruction.GetLocal(variables)))
+							return null;
+					}
+					else if (code == Code.Ldloca || code == Code.Ldloca_S) {
+						if (!Mark(instr.Instruction.Operand as Local))
+							return null;
+					}
+					else if (MayWriteThroughPointer(code)) {
+						foreach (var local in addressed) {
+							if (!Mark(local))
+								return null;
+						}
+					}
+				}
+			}
+			return written;
 		}
 
 		static Slot[] AllUnknown(int count) {
@@ -339,12 +505,39 @@ namespace de4dot.blocks.cflow {
 			schedule(block.FallThrough, stack, locals);
 		}
 
+		static bool MayWriteThroughPointer(Code code) {
+			switch (code) {
+			case Code.Stind_I:
+			case Code.Stind_I1:
+			case Code.Stind_I2:
+			case Code.Stind_I4:
+			case Code.Stind_I8:
+			case Code.Stind_R4:
+			case Code.Stind_R8:
+			case Code.Stind_Ref:
+			case Code.Stobj:
+			case Code.Stfld:
+			case Code.Initobj:
+			case Code.Cpobj:
+			case Code.Initblk:
+			case Code.Cpblk:
+			case Code.Call:
+			case Code.Calli:
+			case Code.Callvirt:
+			case Code.Newobj:
+				return true;
+			default:
+				return false;
+			}
+		}
+
 		/// <summary>
 		///     Run one block from <paramref name="config"/>'s incoming state and read the outgoing
 		///     stack and locals back out. False means the block could not be modelled at all.
 		/// </summary>
 		static bool TryEmulate(MethodDef method, Configuration config, IList<Instr> instrs, int emulateTo,
-				int localCount, out Slot[] outStack, out Slot[] outLocals) {
+				int localCount, HashSet<Local> addressed, HashSet<Parameter> addressedArgs,
+				out Slot[] outStack, out Slot[] outLocals) {
 			outStack = new Slot[0];
 			outLocals = AllUnknown(localCount);
 			try {
@@ -356,8 +549,16 @@ namespace de4dot.blocks.cflow {
 				// only a proof while every imprecision widens. Unknown is the sound seed.
 				emu.Initialize(method, false);
 				emu.ClearStack();
-				foreach (var slot in config.Stack)
-					emu.Push(slot.Known ? new Int32Value(slot.Value) : (Value)Int32Value.CreateUnknown());
+				// An untyped unknown has lost its width. Recreating one as int32 would force
+				// conv.u8 to zero the upper half of a possibly 64-bit operand, so only a slot
+				// that was an int32 when it was read back is recreated as one.
+				foreach (var slot in config.Stack) {
+					switch (slot.Kind) {
+					case SlotKind.Known: emu.Push(new Int32Value(slot.Value)); break;
+					case SlotKind.UnknownInt32: emu.Push(Int32Value.CreateUnknown()); break;
+					default: emu.Push(new UnknownValue()); break;
+					}
+				}
 				for (int i = 0; i < localCount; i++) {
 					var local = method.Body.Variables[i];
 					if (config.Locals[i].Known)
@@ -366,7 +567,18 @@ namespace de4dot.blocks.cflow {
 						emu.MakeLocalUnknown(local);
 				}
 
-				emu.Emulate(instrs, 0, emulateTo);
+				for (int i = 0; i < emulateTo; i++) {
+					var instr = instrs[i].Instruction;
+					emu.Emulate(instr);
+					// Slots don't record pointer identity. Widen only possible destinations,
+					// and do it before the next instruction can read a stale constant.
+					if ((addressed.Count != 0 || addressedArgs.Count != 0) && MayWriteThroughPointer(instr.OpCode.Code)) {
+						foreach (var local in addressed)
+							emu.MakeLocalUnknown(local);
+						foreach (var arg in addressedArgs)
+							emu.MakeArgUnknown(arg);
+					}
+				}
 
 				int depth = emu.StackSize();
 				if (depth > MaxStackDepth)
@@ -374,7 +586,7 @@ namespace de4dot.blocks.cflow {
 				var stack = new Slot[depth];
 				// Pop reverses, so fill from the top down and hand back bottom-first.
 				for (int i = depth - 1; i >= 0; i--)
-					stack[i] = ToSlot(emu.Pop());
+					stack[i] = ToStackSlot(emu.Pop());
 				outStack = stack;
 
 				var locals = new Slot[localCount];
@@ -388,7 +600,22 @@ namespace de4dot.blocks.cflow {
 			}
 		}
 
+		/// <summary>
+		///     A local's slot. An unknown local is re-seeded from its declared type on the next
+		///     block, so it has no width to remember and every unknown is the same slot.
+		/// </summary>
 		static Slot ToSlot(Value value) =>
 			value is Int32Value iv && iv.AllBitsValid() ? Slot.Of(iv.Value) : Slot.Unknown;
+
+		/// <summary>
+		///     A stack slot. Partially known bits are dropped: any <see cref="Int32Value"/> that is
+		///     not a constant widens to a fully unknown int32. An <see cref="Int64Value"/>, a
+		///     native int or anything else stays untyped.
+		/// </summary>
+		static Slot ToStackSlot(Value value) {
+			if (value is not Int32Value iv)
+				return Slot.Unknown;
+			return iv.AllBitsValid() ? Slot.Of(iv.Value) : Slot.UnknownInt32;
+		}
 	}
 }
