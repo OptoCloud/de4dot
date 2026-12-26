@@ -32,12 +32,29 @@ namespace de4dot.blocks.cflow {
 			branchEmulator = new BranchEmulator(instructionEmulator, this);
 		}
 
+		static Block SkipNops(Block target) {
+			// Bound the walk even when empty blocks form a cycle.
+			for (int i = 0; i < 10 && target.IsNopBlock() && target.Parent == target.FallThrough!.Parent; i++)
+				target = target.FallThrough!;
+			return target;
+		}
+
 		protected override bool Deobfuscate(Block block) {
 			this.block = block;
 			Debug.Assert(blocks != null);
 			Debug.Assert(allBlocks != null);
 			if (!block.LastInstr.IsConditionalBranch() && block.LastInstr.OpCode.Code != Code.Switch)
 				return false;
+
+			// Specializing two paths can give a conditional the same successor
+			// on both edges. Consume its operands but keep their side effects.
+			if (block.LastInstr.OpCode.Code != Code.Switch && block.FallThrough != null &&
+				block.Targets?.Count == 1 && SkipNops(block.Targets[0]) == SkipNops(block.FallThrough)) {
+				block.LastInstr.Instruction.CalculateStackUsage(out _, out int pops);
+				PopPushedArgs(pops);
+				block.ReplaceBccWithBranch(false);
+				return true;
+			}
 			instructionEmulator.Initialize(blocks, allBlocks[0] == block);
 
 			var instructions = block.Instructions;

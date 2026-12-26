@@ -303,6 +303,54 @@ namespace de4dot.blocks.tests {
 		}
 
 		[TestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
+		public void RedundantBranchConsumesOperandsButRetainsExceptions(bool comparePair) {
+			var method = Fixture();
+			var done = IL.Op(OpCodes.Ret);
+			var code = new List<Instruction> {
+				IL.Ldc(42), IL.Ldc(1), IL.Ldarg(method, 0), IL.Op(OpCodes.Div)
+			};
+			if (comparePair) code.Add(IL.Ldc(0));
+			code.Add((comparePair ? OpCodes.Blt : OpCodes.Brtrue).ToInstruction(done));
+			code.Add(done);
+			IL.SetBody(method, code.ToArray());
+			var graph = new Blocks(method);
+			var cleaner = new BlocksCflowDeobfuscator();
+			cleaner.Initialize(graph);
+			cleaner.Deobfuscate();
+			Assert.IsFalse(graph.MethodBlocks.GetAllBlocks().Any(b => b.LastInstr.IsConditionalBranch()));
+			var run = RunGraph(method, graph);
+			Assert.AreEqual(42, run(1));
+			Assert.AreEqual(42, run(-1));
+			Assert.ThrowsExactly<DivideByZeroException>(() => run(0));
+		}
+
+		[TestMethod]
+		public void EquivalentRuntimeTablesShareOneSwitchAcrossDeadStates() {
+			var method = Fixture();
+			var local = method.Body.Variables[0];
+			var other = IL.Ldc(1);
+			var dispatch = IL.Ldloc(local);
+			var select = IL.Ldarg(method, 0);
+			var first = IL.Ldc(10);
+			var second = IL.Ldc(20);
+			IL.SetBody(method, IL.Ldarg(method, 0), OpCodes.Brtrue.ToInstruction(other),
+				IL.Ldc(0), IL.Stloc(local), OpCodes.Br.ToInstruction(dispatch),
+				other, IL.Stloc(local), dispatch, OpCodes.Switch.ToInstruction(new[] { select, select }),
+				IL.Ldc(-2), IL.Op(OpCodes.Ret),
+				select, OpCodes.Switch.ToInstruction(new[] { first, second, first }),
+				IL.Ldc(-1), IL.Op(OpCodes.Ret), first, IL.Op(OpCodes.Ret), second, IL.Op(OpCodes.Ret));
+			var graph = new Blocks(method);
+			Assert.IsTrue(StateMachineTracer.TrySpecializeDispatch(graph));
+			var run = RunGraph(method, graph, 1);
+			Assert.AreEqual(10, run(0));
+			Assert.AreEqual(20, run(1));
+			Assert.AreEqual(10, run(2));
+			Assert.AreEqual(-1, run(3));
+		}
+
+		[TestMethod]
 		public void RuntimeTablesWithEqualDefaultsKeepDistinctNumberedArms() {
 			var method = Fixture();
 			var local = method.Body.Variables[0];
