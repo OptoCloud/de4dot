@@ -32,6 +32,17 @@ namespace de4dot.blocks.cflow {
 			if (!block.LastInstr.IsConditionalBranch() && block.LastInstr.OpCode.Code != Code.Switch)
 				return false;
 
+			// Preserve the shared test in a ?? expression. Duplicating it into
+			// the null path separates the fallback from the value it replaces.
+			var nullPath = block.LastInstr.OpCode.Code switch {
+				Code.Brtrue or Code.Brtrue_S => block.FallThrough,
+				Code.Brfalse or Code.Brfalse_S when block.Targets?.Count == 1 => block.Targets[0],
+				_ => null
+			};
+			if (nullPath?.FirstInstr.OpCode.Code == Code.Pop && block.Sources.Count > 1 &&
+				block.Sources.Exists(source => source.LastInstr.OpCode.Code == Code.Ldnull))
+				return false;
+
 			bool modified = false;
 			foreach (var source in new List<Block>(block.Sources)) {
 				if (source.GetOnlyTarget() != block)
