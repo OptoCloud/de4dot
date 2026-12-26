@@ -330,6 +330,11 @@ EXPECTATIONS = [
     Expectation("runtime_shared_state", body_lacks=["rem.un"],
                 body_pattern=r"(?s)\b(?:blt|bge)(?:\.s)?\s+IL_\w+.*\bswitch\b.*\bswitch\b",
                 il_contains=["ldc.i4.m1"]),
+    Expectation("runtime_shifted", body_lacks=["rem.un"],
+                source=lambda: (FIXTURES / "runtime_shared_state.il").read_text()
+                    .replace("switch (FIRST", "ldc.i4.1\n      sub\n      switch (FIRST"),
+                body_pattern=r"(?s)\b(?:blt|bge)(?:\.s)?\s+IL_\w+.*\bsub\b.*\bswitch\b.*\bsub\b.*\bswitch\b",
+                il_contains=["ldc.i4.m1"]),
     Expectation("runtime_default", body_lacks=["rem.un"], switch_returns=([0, 1, 2], -1)),
     # A payload before the selector must run once, and the unmatched
     # selection must still see the state that entered this case.
