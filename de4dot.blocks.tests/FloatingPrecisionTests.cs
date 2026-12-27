@@ -40,6 +40,18 @@ namespace de4dot.blocks.tests {
 			Check(OpCodes.Ldc_I8.ToInstruction(16777217L), IL.Op(OpCodes.Conv_R_Un));
 
 		[TestMethod]
+		public void SingleArithmeticRequiresAgreementAcrossRuntimePrecisions() {
+			var one = new Real8Value(1).ToSingle();
+			var boundary = new Real8Value(16777216).ToSingle();
+			Assert.IsFalse(Real8Value.Add(boundary, one).IsValid);
+			Assert.IsFalse(Real8Value.Sub(boundary, new Real8Value(-1).ToSingle()).IsValid);
+			Assert.IsFalse(Real8Value.Mul(new Real8Value(float.MaxValue).ToSingle(), boundary).IsValid);
+			Assert.IsFalse(Real8Value.Div(one, new Real8Value(3).ToSingle()).IsValid);
+			Assert.AreEqual(2d, Real8Value.Add(one, one).Value);
+			Assert.AreEqual(16777217d, Real8Value.Add(new Real8Value(16777216), one).Value);
+		}
+
+		[TestMethod]
 		public void SingleAdditionRoundsBeforeWidening() =>
 			Check(OpCodes.Ldc_R4.ToInstruction(16777216f), OpCodes.Ldc_R4.ToInstruction(1f), IL.Op(OpCodes.Add));
 
