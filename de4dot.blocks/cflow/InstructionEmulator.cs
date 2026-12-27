@@ -400,7 +400,7 @@ namespace de4dot.blocks.cflow {
 			case Code.Ldc_I4_M1:valueStack.Push(new Int32Value(-1)); break;
 			case Code.Ldnull:	valueStack.Push(NullValue.Instance); break;
 			case Code.Ldstr:	valueStack.Push(new StringValue((string)instr.Operand)); break;
-			case Code.Box:		valueStack.Push(new BoxedValue(valueStack.Pop())); break;
+			case Code.Box:		valueStack.Push(new BoxedValue(StableBoxValue(instr, valueStack.Pop()))); break;
 
 			case Code.Conv_U1:	Emulate_Conv_U1(instr); break;
 			case Code.Conv_U2:	Emulate_Conv_U2(instr); break;
@@ -1351,10 +1351,32 @@ namespace de4dot.blocks.cflow {
 				valueStack.Push(Int32Value.CreateUnknownBool());
 		}
 
+		// A JIT can elide adjacent box/unbox.any and keep the stack value.
+		// Materializing the box instead stores only the declared width. Keep an
+		// integer constant only when both executions agree, including sign extension.
+		static Value StableBoxValue(Instruction instr, Value value) {
+			if (value is not Int32Value number)
+				return value;
+			var type = (instr.Operand as ITypeDefOrRef).ToTypeSig(false);
+			if (type?.ElementType is ElementType.I4 or ElementType.U4)
+				return number;
+			if (!number.AllBitsValid())
+				return Int32Value.CreateUnknown();
+			int n = number.Value;
+			bool fits = type?.ElementType switch {
+				ElementType.Boolean or ElementType.U1 => n == (byte)n,
+				ElementType.I1 => n == (sbyte)n,
+				ElementType.U2 or ElementType.Char => n == (ushort)n,
+				ElementType.I2 => n == (short)n,
+				_ => false,
+			};
+			return fits ? number : Int32Value.CreateUnknown();
+		}
+
 		void Emulate_Unbox_Any(Instruction instr) {
 			var val1 = valueStack.Pop();
 			if (val1 is BoxedValue { HasEscaped: false } box)
-				valueStack.Push(box.value);
+				valueStack.Push(StableBoxValue(instr, box.value));
 			else {
 				EscapeMutableValue(val1);
 				valueStack.PushUnknown();
