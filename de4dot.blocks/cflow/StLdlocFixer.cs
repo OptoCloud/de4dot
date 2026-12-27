@@ -58,6 +58,9 @@ namespace de4dot.blocks.cflow {
 						continue;
 					if (local != Instr.GetLocalVar(locals, instructions[i + 1]))
 						break;
+					// dup bypasses the byte truncation performed by the store.
+					if (i == 0 || !FitsByte(instructions[i - 1].Instruction))
+						break;
 					instructions[i] = new Instr(OpCodes.Dup.ToInstruction());
 					instructions[i + 1] = instr;
 					modified = true;
@@ -70,5 +73,10 @@ namespace de4dot.blocks.cflow {
 
 			return modified;
 		}
+
+		static bool FitsByte(Instruction producer) => producer.OpCode.Code switch {
+			Code.Ceq or Code.Cgt or Code.Cgt_Un or Code.Clt or Code.Clt_Un or Code.Conv_U1 => true,
+			_ => producer.IsLdcI4() && (uint)producer.GetLdcI4Value() <= byte.MaxValue,
+		};
 	}
 }
