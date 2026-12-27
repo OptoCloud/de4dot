@@ -79,8 +79,8 @@ namespace de4dot.blocks.cflow {
 				handlers.Add(body[0]);
 			}
 			int originalSize = 0;
-			var addressed = new HashSet<Local>();
-			var args = new HashSet<Parameter>();
+			var emulator = new InstructionEmulator();
+			emulator.TrackGraph(method, all);
 			foreach (var block in all) {
 				if (block.Parent?.BaseBlocks == null)
 					return false;
@@ -88,12 +88,10 @@ namespace de4dot.blocks.cflow {
 				foreach (var instr in block.Instructions) {
 					switch (instr.OpCode.Code) {
 					case Code.Ldloca: case Code.Ldloca_S:
-						if (instr.Operand is not Local local) return false;
-						addressed.Add(local);
+						if (instr.Operand is not Local) return false;
 						break;
 					case Code.Ldarga: case Code.Ldarga_S:
-						if (instr.Operand is not Parameter arg) return false;
-						args.Add(arg);
+						if (instr.Operand is not Parameter) return false;
 						break;
 					}
 				}
@@ -140,7 +138,7 @@ namespace de4dot.blocks.cflow {
 						return null;
 				}
 				else {
-					if (!TryEmulate(method, state, code, count, locals, addressed, args, out var stack, out var values))
+					if (!TryEmulate(emulator, method, state, code, count, locals, out var stack, out var values))
 						return null;
 					var next = source.FallThrough;
 					if (dispatch) {

@@ -35,6 +35,7 @@ namespace de4dot.blocks.cflow {
 			base.Initialize(allBlocks);
 			Debug.Assert(blocks != null);
 			args = blocks.Method.Parameters;
+			instructionEmulator.TrackGraph(blocks.Method, allBlocks);
 		}
 
 		protected override bool Deobfuscate(Block block) {
