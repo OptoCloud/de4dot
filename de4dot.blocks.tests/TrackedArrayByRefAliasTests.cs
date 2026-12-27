@@ -116,6 +116,35 @@ namespace de4dot.blocks.tests {
 			}
 		}
 
+		[TestMethod]
+		[DataRow(true)]
+		[DataRow(false)]
+		public void ReferenceConversionKeepsAnAlias(bool typeTest) =>
+			Check(5, false, f => new[] {
+				IL.Ldc(1), IL.Newarr(f.Module), IL.Op(OpCodes.Dup),
+				(typeTest ? OpCodes.Isinst : OpCodes.Unbox_Any).ToInstruction(new TypeSpecUser(new SZArraySig(f.Module.CorLibTypes.Int32))),
+				IL.Ldc(0), IL.Ldc(5), IL.Op(OpCodes.Stelem_I4),
+				IL.Ldc(0), IL.Op(OpCodes.Ldelem_I4),
+			});
+
+		[TestMethod]
+		public void ArrayStoredInAnotherArrayCanBeMutated() =>
+			Check(5, false, f => new[] {
+				IL.Ldc(1), IL.Newarr(f.Module), IL.Stloc(f.Array),
+				IL.Ldc(1), OpCodes.Newarr.ToInstruction(new TypeSpecUser(new SZArraySig(f.Module.CorLibTypes.Int32))),
+				IL.Op(OpCodes.Dup), IL.Ldc(0), IL.Ldloc(f.Array), IL.Op(OpCodes.Stelem_Ref),
+				IL.Ldc(0), IL.Op(OpCodes.Ldelem_Ref), IL.Ldc(0), IL.Ldc(5), IL.Op(OpCodes.Stelem_I4),
+				IL.Ldloc(f.Array), IL.Ldc(0), IL.Op(OpCodes.Ldelem_I4),
+			});
+
+		[TestMethod]
+		public void UnboxedPointerCanChangeBoxContents() =>
+			Check(5, false, f => new[] {
+				IL.Ldc(0), OpCodes.Box.ToInstruction(f.Module.CorLibTypes.Int32.TypeDefOrRef), IL.Op(OpCodes.Dup),
+				OpCodes.Unbox.ToInstruction(f.Module.CorLibTypes.Int32.TypeDefOrRef), IL.Ldc(5), IL.Op(OpCodes.Stind_I4),
+				OpCodes.Unbox_Any.ToInstruction(f.Module.CorLibTypes.Int32.TypeDefOrRef),
+			});
+
 		// int[] a = new int[1]; int[] b = a; Fill(ref a); return b[0];
 		[TestMethod]
 		public void CalleeWritesThroughRefToTheLocalHoldingTheArray() =>

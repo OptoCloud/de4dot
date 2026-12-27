@@ -122,6 +122,7 @@ namespace de4dot.blocks.cflow {
 
 	public class BoxedValue : Value {
 		public readonly Value value;
+		internal bool HasEscaped;
 		public BoxedValue(Value value) : base(ValueType.Boxed) => this.value = value;
 		public override string ToString() => $"box({value.ToString()})";
 	}
