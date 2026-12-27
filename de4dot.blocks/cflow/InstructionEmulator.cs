@@ -278,8 +278,19 @@ namespace de4dot.blocks.cflow {
 		}
 
 		void SetArg(int index, Value value) {
+			if (addressTakenArgs.Contains(index))
+				EscapeThroughPointer(value);
 			if (0 <= index && index < args.Count)
 				args[index] = TruncateValue(value, GetArgType(index));
+		}
+
+		// A pointer to a variable also reaches the array that variable refers to: ldind.ref hands
+		// the reference back as a value that is no longer recognised as the tracked array, and a
+		// callee given the pointer can store elements directly. Other copies of the reference
+		// would keep reporting the old elements, so the array stops being tracked.
+		static void EscapeThroughPointer(Value value) {
+			if (value is TrackedArrayValue tracked)
+				tracked.Escape();
 		}
 
 		Value GetUnknownArg(int index) => GetUnknownValue(GetArgType(index));
@@ -302,6 +313,8 @@ namespace de4dot.blocks.cflow {
 		}
 
 		void SetLocal(int index, Value value) {
+			if (addressTakenLocals.Contains(index))
+				EscapeThroughPointer(value);
 			if (0 <= index && index < locals.Count)
 				locals[index] = TruncateValue(value, localDefs[index].Type);
 		}
@@ -1352,6 +1365,7 @@ namespace de4dot.blocks.cflow {
 
 		void Emulate_Ldarga(Parameter arg) {
 			valueStack.PushUnknown();
+			EscapeThroughPointer(GetArg(arg));
 			MakeArgUnknown(arg);
 			if (arg != null)
 				addressTakenArgs.Add(arg.Index);
@@ -1361,6 +1375,7 @@ namespace de4dot.blocks.cflow {
 
 		void Emulate_Ldloca(int index) {
 			valueStack.PushUnknown();
+			EscapeThroughPointer(GetLocal(index));
 			SetLocal(index, GetUnknownLocal(index));
 			if (index >= 0)
 				addressTakenLocals.Add(index);
