@@ -48,8 +48,11 @@ namespace de4dot.blocks.tests {
 		}
 
 		[TestMethod]
-		public void GenericOwnerWithIndependentTargetCanBeRewritten() {
+		[DataRow(false)]
+		[DataRow(true)]
+		public void GenericOwnerWithIndependentTargetCanBeRewritten(bool privateScope) {
 			var (module, wrapper, caller) = Example();
+			if (privateScope) wrapper.Attributes = MethodAttributes.Static | MethodAttributes.PrivateScope;
 			var owner = wrapper.DeclaringType;
 			owner.Name = "C`1";
 			owner.GenericParameters.Add(new GenericParamUser(0, GenericParamAttributes.NonVariant, "T"));
@@ -65,6 +68,21 @@ namespace de4dot.blocks.tests {
 			pass.RemoveUnused();
 			Assert.AreEqual("Run", saved.Methods.Single().Name.String);
 			Assert.AreEqual(9, Execute(input, -9));
+		}
+
+		[TestMethod]
+		public void AmbiguousPrivateScopeReferenceIsNotRewritten() {
+			var (module, wrapper, caller) = Example();
+			wrapper.Attributes = MethodAttributes.Static | MethodAttributes.PrivateScope;
+			var owner = wrapper.DeclaringType;
+			owner.Methods.Add(new MethodDefUser(wrapper.Name, wrapper.MethodSig, wrapper.Attributes));
+			var reference = new MemberRefUser(module, wrapper.Name, wrapper.MethodSig, owner);
+			caller.Body.Instructions[1].Operand = reference;
+			var pass = new ForwarderInliner(module);
+			pass.Rewrite(caller);
+			pass.RemoveUnused();
+			Assert.AreSame(reference, caller.Body.Instructions[1].Operand);
+			Assert.AreSame(owner, wrapper.DeclaringType);
 		}
 
 		[TestMethod]
