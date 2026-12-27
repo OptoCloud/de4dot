@@ -76,7 +76,7 @@ namespace de4dot.blocks.cflow {
 					block.ReplaceBccWithBranch(false);
 				return true;
 			}
-			instructionEmulator.Initialize(blocks, allBlocks[0] == block);
+			instructionEmulator.Reset(allBlocks[0] == block);
 
 			var instructions = block.Instructions;
 			if (instructions.Count == 0)
