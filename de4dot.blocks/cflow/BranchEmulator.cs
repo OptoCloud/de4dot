@@ -229,6 +229,11 @@ namespace de4dot.blocks.cflow {
 				return false;
 		}
 
+		// An ObjectValue without an operand is a computed address, such as the result of ldflda.
+		// That can be null: the first field of a struct is at offset 0, so &((S*)0)->First is 0.
+		static bool IsKnownNonNull(Value value) =>
+			value.IsString() || (value.IsObject() && value is ObjectValue { obj: not null });
+
 		bool Emulate_Brfalse() {
 			var val1 = instructionEmulator.Pop();
 
@@ -240,7 +245,7 @@ namespace de4dot.blocks.cflow {
 				return EmulateBranch(1, Real8Value.CompareFalse((Real8Value)val1));
 			else if (val1.IsNull())
 				return EmulateBranch(1, true);
-			else if (val1.IsObject() || val1.IsString())
+			else if (IsKnownNonNull(val1))
 				return EmulateBranch(1, false);
 			else
 				return false;
@@ -257,7 +262,7 @@ namespace de4dot.blocks.cflow {
 				return EmulateBranch(1, Real8Value.CompareTrue((Real8Value)val1));
 			else if (val1.IsNull())
 				return EmulateBranch(1, false);
-			else if (val1.IsObject() || val1.IsString())
+			else if (IsKnownNonNull(val1))
 				return EmulateBranch(1, true);
 			else
 				return false;
