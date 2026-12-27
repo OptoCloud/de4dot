@@ -33,6 +33,53 @@ namespace de4dot.blocks.tests {
 		}
 
 		[TestMethod]
+		[DataRow(null, 0)]
+		[DataRow("", 1)]
+		[DataRow("value", 0)]
+		[DataRow("throw", 0)]
+		public void OptionalBooleanCallRemainsShortCircuited(string? value, int expected) {
+			var method = Fixture();
+			var module = method.Module;
+			var type = method.DeclaringType;
+			var field = new FieldDefUser("Second", new FieldSig(module.CorLibTypes.String),
+				FieldAttributes.Static | FieldAttributes.Public);
+			type.Fields.Add(field);
+			var first = IL.StaticMethod(module, int32Params: 1, name: "First", declaringType: type);
+			first.MethodSig.RetType = module.CorLibTypes.Boolean;
+			IL.SetBody(first, IL.Ldarg(first, 0), IL.Ldc(0), IL.Op(OpCodes.Cgt), IL.Op(OpCodes.Ret));
+			var second = IL.StaticMethod(module, name: "Check", declaringType: type);
+			second.MethodSig = MethodSig.CreateStatic(module.CorLibTypes.Boolean, module.CorLibTypes.String);
+			var test = OpCodes.Call.ToInstruction(module.Import(typeof(string).GetMethod("IsNullOrEmpty")!));
+			if (value == "throw")
+				IL.SetBody(second, IL.Op(OpCodes.Ldnull), IL.Op(OpCodes.Throw));
+			else
+				IL.SetBody(second, IL.Op(OpCodes.Ldarg_0), test, IL.Op(OpCodes.Ret));
+			var call = OpCodes.Call.ToInstruction(second);
+			var yes = IL.Ldc(1);
+			var no = IL.Ldc(0);
+			var branch = OpCodes.Brfalse.ToInstruction(no);
+			IL.SetBody(method, value == null ? IL.Op(OpCodes.Ldnull) : OpCodes.Ldstr.ToInstruction(value),
+				OpCodes.Stsfld.ToInstruction(field), IL.Ldarg(method, 0), OpCodes.Call.ToInstruction(first),
+				OpCodes.Brtrue.ToInstruction(yes), OpCodes.Ldsfld.ToInstruction(field), IL.Op(OpCodes.Dup),
+				OpCodes.Brtrue.ToInstruction(call), IL.Op(OpCodes.Pop), IL.Ldc(0), OpCodes.Br.ToInstruction(branch),
+				call, branch, yes, IL.Op(OpCodes.Ret), no, IL.Op(OpCodes.Ret));
+			var graph = new Blocks(method);
+			if (value == "throw" || value == "") {
+				foreach (var block in graph.MethodBlocks.GetAllBlocks().Where(b => b.IsConditionalBranch()))
+					block.FlipConditionalBranch();
+			}
+			graph.RepartitionBlocks();
+			graph.RepartitionBlocks();
+			Assert.AreEqual(1, graph.Locals.Count(l => l.Type.ElementType == ElementType.Boolean));
+			var run = RunGraph(method, graph);
+			Assert.AreEqual(1, run(1));
+			if (value == "throw")
+				Assert.ThrowsExactly<NullReferenceException>(() => run(0));
+			else
+				Assert.AreEqual(expected, run(0));
+		}
+
+		[TestMethod]
 		[DataRow(false)]
 		[DataRow(true)]
 		public void SplitOnlyIsolatedFallbackWithMatchingStores(bool sharedStore) {

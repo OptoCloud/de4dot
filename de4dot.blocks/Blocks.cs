@@ -203,6 +203,7 @@ namespace de4dot.blocks {
 		public void RepartitionBlocks() {
 			MergeNopBlocks();
 			SplitSharedFallbacks();
+			StructureOptionalBooleanCalls();
 			foreach (var scopeBlock in GetAllScopeBlocks(methodBlocks)) {
 				try {
 					scopeBlock.RepartitionBlocks();
@@ -212,6 +213,54 @@ namespace de4dot.blocks {
 					Console.WriteLine("Null ref exception! Invalid metadata token in code? Method: {0:X8}: {1}", method.MDToken.Raw, method.FullName);
 					return;
 				}
+			}
+		}
+
+		// Keep the receiver read conditional and single-use in A() || (field?.B() ?? false).
+		// A shared flag lets the decompiler nest the guarded body without a jump over it.
+		void StructureOptionalBooleanCalls() {
+			static bool ReturnsBool(Instr instr) =>
+				instr.OpCode.Code is Code.Call or Code.Callvirt &&
+				instr.Operand is IMethod called && called.MethodSig?.RetType.ElementType == ElementType.Boolean;
+
+			foreach (var guard in methodBlocks.GetAllBlocks()) {
+				if (guard.Instructions.Count != 3 || guard.FirstInstr.OpCode.Code != Code.Ldsfld ||
+					guard.Instructions[1].OpCode.Code != Code.Dup || guard.Sources.Count != 1 ||
+					guard.Targets?.Count != 1 || guard.FallThrough == null ||
+					(!guard.LastInstr.IsBrtrue() && !guard.LastInstr.IsBrfalse()))
+					continue;
+				var first = guard.Sources[0];
+				if (first.Instructions.Count < 2 || !ReturnsBool(first.Instructions[first.Instructions.Count - 2]) ||
+					first.Targets?.Count != 1 || first.FallThrough == null ||
+					!(first.LastInstr.IsBrtrue() && first.FallThrough == guard ||
+					  first.LastInstr.IsBrfalse() && first.Targets[0] == guard))
+					continue;
+				var success = first.LastInstr.IsBrtrue() ? first.Targets[0] : first.FallThrough;
+				var missing = guard.LastInstr.IsBrtrue() ? guard.FallThrough : guard.Targets[0];
+				var present = guard.LastInstr.IsBrtrue() ? guard.Targets[0] : guard.FallThrough;
+				if (missing.Instructions.Count != 2 || !missing.FirstInstr.IsPop() ||
+					!missing.LastInstr.IsLdcI4() || missing.LastInstr.GetLdcI4Value() != 0 ||
+					!present.IsFallThrough() || !ReturnsBool(present.LastInstr) || !missing.IsFallThrough())
+					continue;
+				var test = missing.FallThrough!;
+				if (test != present.FallThrough || test.Sources.Count != 2 || test.Instructions.Count != 1 ||
+					test.Targets?.Count != 1 || !(test.LastInstr.IsBrfalse() && test.FallThrough == success ||
+					test.LastInstr.IsBrtrue() && test.Targets[0] == success) ||
+					first.Parent != guard.Parent || missing.Parent != guard.Parent || present.Parent != guard.Parent ||
+					test.Parent != guard.Parent || test.Parent?.BaseBlocks?[0] == test || locals.Count >= ushort.MaxValue)
+					continue;
+
+				var flag = new Local(method.Module.CorLibTypes.Boolean);
+				locals.Add(flag);
+				first.Insert(first.Instructions.Count - 1, OpCodes.Stloc.ToInstruction(flag));
+				first.Insert(first.Instructions.Count - 1, OpCodes.Ldloc.ToInstruction(flag));
+				if (first.LastInstr.IsBrtrue())
+					first.SetNewTarget(0, test);
+				else
+					first.SetNewFallThrough(test);
+				missing.Add(new Instr(OpCodes.Stloc.ToInstruction(flag)));
+				present.Add(new Instr(OpCodes.Stloc.ToInstruction(flag)));
+				test.Insert(0, OpCodes.Ldloc.ToInstruction(flag));
 			}
 		}
 
