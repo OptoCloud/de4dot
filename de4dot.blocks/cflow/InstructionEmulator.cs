@@ -30,7 +30,7 @@ namespace de4dot.blocks.cflow {
 		List<Value> args = new List<Value>();
 		List<Value> locals = new List<Value>();
 
-		MethodDef prev_method = null!;
+		bool initLocals;
 		List<Value> cached_args = new List<Value>();
 		List<Value> cached_locals = new List<Value>();
 		List<Value> cached_zeroed_locals = new List<Value>();
@@ -41,71 +41,63 @@ namespace de4dot.blocks.cflow {
 		// write through a pointer.
 		readonly HashSet<int> addressTakenLocals = new HashSet<int>();
 		readonly HashSet<int> addressTakenArgs = new HashSet<int>();
-		int prev_instructionCount = -1;
 
 		public InstructionEmulator() {
 		}
 
 		public InstructionEmulator(MethodDef method) => Initialize(method, false);
-		public void Initialize(Blocks blocks, bool emulateFromFirstInstruction) =>
-			Initialize(blocks.Method, emulateFromFirstInstruction);
+		public void Initialize(Blocks blocks, bool emulateFromFirstInstruction) {
+			TrackGraph(blocks.Method, blocks.MethodBlocks.GetAllBlocks());
+			Reset(emulateFromFirstInstruction);
+		}
 		public void Initialize(MethodDef method) => Initialize(method, false);
 		public void Initialize(MethodDef method, bool emulateFromFirstInstruction) =>
 			Initialize(method, method.Parameters, method.Body.Variables, method.Body.InitLocals, emulateFromFirstInstruction);
 
 		public void Initialize(MethodDef method, IList<Parameter> methodParameters, IList<Local> methodLocals, bool initLocals, bool emulateFromFirstInstruction) {
-			parameterDefs = methodParameters;
-			localDefs = methodLocals;
+			Prepare(methodParameters, methodLocals, initLocals);
+			// At method entry no address has escaped yet. Emulating ldloca/ldarga
+			// records escapes as they occur. A partial trace needs all possible aliases.
+			if (!emulateFromFirstInstruction && method?.Body != null) {
+				foreach (var instr in method.Body.Instructions)
+					TrackAddress(instr);
+			}
+			Reset(emulateFromFirstInstruction);
+		}
+
+		void Prepare(IList<Parameter> parameters, IList<Local> variables, bool zeroInit) {
+			parameterDefs = parameters;
+			localDefs = variables;
+			initLocals = zeroInit;
+			addressTakenLocals.Clear();
+			addressTakenArgs.Clear();
+			cached_args.Clear();
+			foreach (var param in parameters)
+				cached_args.Add(GetUnknownValue(param.Type));
+			cached_locals.Clear();
+			cached_zeroed_locals.Clear();
+			foreach (var local in variables) {
+				cached_locals.Add(GetUnknownValue(local.Type));
+				cached_zeroed_locals.Add(GetDefaultValue(local.Type));
+			}
+		}
+
+		// A pass can visit many blocks in one graph. Only reuse the alias set
+		// within that pass: an instruction can be replaced without changing the count.
+		internal void TrackGraph(MethodDef method, IEnumerable<Block> graph) {
+			Prepare(method.Parameters, method.Body.Variables, method.Body.InitLocals);
+			foreach (var block in graph)
+				foreach (var instr in block.Instructions)
+					TrackAddress(instr.Instruction);
+		}
+
+		internal void Reset(bool emulateFromFirstInstruction) {
 			valueStack.Initialize();
 			protectedStackValues.Clear();
-
-			bool methodChanged = method != prev_method;
-			if (methodChanged) {
-				prev_method = method;
-
-				cached_args.Clear();
-				foreach (var paramDef in parameterDefs)
-					cached_args.Add(GetUnknownValue(paramDef.Type));
-
-				cached_locals.Clear();
-				cached_zeroed_locals.Clear();
-				foreach (var localDef in localDefs)
-				{
-					cached_locals.Add(GetUnknownValue(localDef.Type));
-					cached_zeroed_locals.Add(GetDefaultValue(localDef.Type));
-				}
-			}
-
-			int instructionCount = method?.Body?.Instructions.Count ?? -1;
-			if (methodChanged || instructionCount != prev_instructionCount) {
-				prev_instructionCount = instructionCount;
-				FindAddressTakenVariables(method);
-			}
-
 			args.Clear();
 			args.AddRange(cached_args);
 			locals.Clear();
 			locals.AddRange(initLocals && emulateFromFirstInstruction ? cached_zeroed_locals : cached_locals);
-		}
-
-		void FindAddressTakenVariables(MethodDef? method) {
-			addressTakenLocals.Clear();
-			addressTakenArgs.Clear();
-			var body = method?.Body;
-			if (body == null)
-				return;
-			foreach (var instr in body.Instructions)
-				TrackAddress(instr);
-		}
-
-		// Inlining can introduce address loads that have not reached method.Body yet.
-		internal void TrackGraph(MethodDef method, IEnumerable<Block> graph) {
-			Initialize(method, false);
-			addressTakenLocals.Clear();
-			addressTakenArgs.Clear();
-			foreach (var block in graph)
-				foreach (var instr in block.Instructions)
-					TrackAddress(instr.Instruction);
 		}
 
 		void TrackAddress(Instruction instr) {
