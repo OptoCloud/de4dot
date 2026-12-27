@@ -44,7 +44,7 @@ namespace de4dot.blocks.cflow {
 			Debug.Assert(allBlocks != null);
 			if (!block.LastInstr.IsConditionalBranch() && block.LastInstr.OpCode.Code != Code.Switch)
 				return false;
-			instructionEmulator.Initialize(blocks, allBlocks[0] == block);
+			instructionEmulator.Reset(allBlocks[0] == block);
 
 			var instructions = block.Instructions;
 			if (instructions.Count == 0)

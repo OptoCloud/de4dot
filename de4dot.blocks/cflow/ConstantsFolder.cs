@@ -43,7 +43,7 @@ namespace de4dot.blocks.cflow {
 			Debug.Assert(allBlocks != null);
 			bool modified = false;
 
-			instructionEmulator.Initialize(blocks, allBlocks[0] == block);
+			instructionEmulator.Reset(allBlocks[0] == block);
 			var instrs = block.Instructions;
 			for (int i = 0; i < instrs.Count; i++) {
 				var instr = instrs[i];

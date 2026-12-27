@@ -134,6 +134,52 @@ namespace de4dot.blocks.tests {
 				};
 			});
 
+		static bool SurvivesWrite(InstructionEmulator emu, Fixture f) {
+			emu.SetLocal(f.Int, new Int32Value(1));
+			emu.Emulate(IL.Ldloc(f.IntPtr));
+			emu.Emulate(IL.Ldc(5));
+			emu.Emulate(IL.Op(OpCodes.Stind_I4));
+			return ((Int32Value)emu.GetLocal(f.Int)).AllBitsValid();
+		}
+
+		[TestMethod]
+		public void ReinitializationSeesSameLengthBodyEdits() {
+			var f = Create();
+			IL.SetBody(f.Run, IL.Ldloc(f.IntPtr), IL.Stloc(f.IntPtr), OpCodes.Ldc_R8.ToInstruction(0d), IL.Op(OpCodes.Ret));
+			var emu = new InstructionEmulator(f.Run);
+			Assert.IsTrue(SurvivesWrite(emu, f));
+			f.Run.Body.Instructions[0] = OpCodes.Ldloca.ToInstruction(f.Int);
+			emu.Initialize(f.Run);
+			Assert.IsFalse(SurvivesWrite(emu, f));
+		}
+
+		[TestMethod]
+		public void GraphInitializationUsesTheLiveAddressLoads() {
+			var f = Create();
+			IL.SetBody(f.Run, OpCodes.Ldc_R8.ToInstruction(0d), IL.Op(OpCodes.Ret));
+			var graph = new Blocks(f.Run);
+			var entry = graph.MethodBlocks.GetAllBlocks()[0];
+			entry.Insert(0, OpCodes.Ldloca.ToInstruction(f.Int));
+			entry.Insert(1, IL.Stloc(f.IntPtr));
+			var emu = new InstructionEmulator();
+			emu.Initialize(graph, false);
+			Assert.IsFalse(SurvivesWrite(emu, f));
+			emu.Initialize(f.Run);
+			Assert.IsTrue(SurvivesWrite(emu, f));
+		}
+
+		[TestMethod]
+		public void EntryTraceOnlyInvalidatesAfterTheAddressEscapes() {
+			var f = Create();
+			IL.SetBody(f.Run, OpCodes.Ldloca.ToInstruction(f.Int), IL.Stloc(f.IntPtr), OpCodes.Ldc_R8.ToInstruction(0d), IL.Op(OpCodes.Ret));
+			var emu = new InstructionEmulator();
+			emu.Initialize(f.Run, true);
+			Assert.IsTrue(SurvivesWrite(emu, f));
+			emu.Emulate(f.Run.Body.Instructions[0]);
+			emu.Emulate(f.Run.Body.Instructions[1]);
+			Assert.IsFalse(SurvivesWrite(emu, f));
+		}
+
 		[TestMethod]
 		public void AliasIntroducedOnlyInLiveGraphIsTracked() {
 			var f = Create();

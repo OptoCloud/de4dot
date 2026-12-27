@@ -520,8 +520,7 @@ namespace de4dot.blocks.cflow {
 				// configuration below -- so every local past the ceiling would read back as a known 0
 				// in every block. That is a fabricated constant in an analysis whose Loops verdict is
 				// only a proof while every imprecision widens. Unknown is the sound seed.
-				emu.Initialize(method, false);
-				emu.ClearStack();
+				emu.Reset(false);
 				// An untyped unknown has lost its width. Recreating one as int32 would force
 				// conv.u8 to zero the upper half of a possibly 64-bit operand, so only a slot
 				// that was an int32 when it was read back is recreated as one.
