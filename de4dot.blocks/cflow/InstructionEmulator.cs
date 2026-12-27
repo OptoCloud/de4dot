@@ -35,6 +35,14 @@ namespace de4dot.blocks.cflow {
 		List<Value> cached_locals = new List<Value>();
 		List<Value> cached_zeroed_locals = new List<Value>();
 
+		// Locals and arguments whose address is taken somewhere in the method. A pointer to one
+		// can sit in another local, on the stack of a different block, or inside a callee, so a
+		// value assigned by stloc/starg stays known only until the next instruction that can
+		// write through a pointer.
+		readonly HashSet<int> addressTakenLocals = new HashSet<int>();
+		readonly HashSet<int> addressTakenArgs = new HashSet<int>();
+		int prev_instructionCount = -1;
+
 		public InstructionEmulator() {
 		}
 
@@ -51,7 +59,8 @@ namespace de4dot.blocks.cflow {
 			valueStack.Initialize();
 			protectedStackValues.Clear();
 
-			if (method != prev_method) {
+			bool methodChanged = method != prev_method;
+			if (methodChanged) {
 				prev_method = method;
 
 				cached_args.Clear();
@@ -67,10 +76,87 @@ namespace de4dot.blocks.cflow {
 				}
 			}
 
+			int instructionCount = method?.Body?.Instructions.Count ?? -1;
+			if (methodChanged || instructionCount != prev_instructionCount) {
+				prev_instructionCount = instructionCount;
+				FindAddressTakenVariables(method);
+			}
+
 			args.Clear();
 			args.AddRange(cached_args);
 			locals.Clear();
 			locals.AddRange(initLocals && emulateFromFirstInstruction ? cached_zeroed_locals : cached_locals);
+		}
+
+		void FindAddressTakenVariables(MethodDef? method) {
+			addressTakenLocals.Clear();
+			addressTakenArgs.Clear();
+			var body = method?.Body;
+			if (body == null)
+				return;
+			foreach (var instr in body.Instructions)
+				TrackAddress(instr);
+		}
+
+		// Inlining can introduce address loads that have not reached method.Body yet.
+		internal void TrackGraph(MethodDef method, IEnumerable<Block> graph) {
+			Initialize(method, false);
+			addressTakenLocals.Clear();
+			addressTakenArgs.Clear();
+			foreach (var block in graph)
+				foreach (var instr in block.Instructions)
+					TrackAddress(instr.Instruction);
+		}
+
+		void TrackAddress(Instruction instr) {
+			switch (instr.OpCode.Code) {
+			case Code.Ldloca:
+			case Code.Ldloca_S:
+				if (instr.Operand is Local local)
+					addressTakenLocals.Add(local.Index);
+				break;
+			case Code.Ldarga:
+			case Code.Ldarga_S:
+				if (instr.Operand is Parameter arg)
+					addressTakenArgs.Add(arg.Index);
+				break;
+			}
+		}
+
+		/// <summary>
+		///     True for instructions that can store through a pointer the emulator does not follow:
+		///     the indirect stores themselves, and calls, which may have been handed the pointer.
+		/// </summary>
+		internal static bool MayWriteThroughPointer(Code code) {
+			switch (code) {
+			case Code.Stind_I:
+			case Code.Stind_I1:
+			case Code.Stind_I2:
+			case Code.Stind_I4:
+			case Code.Stind_I8:
+			case Code.Stind_R4:
+			case Code.Stind_R8:
+			case Code.Stind_Ref:
+			case Code.Stobj:
+			case Code.Stfld:
+			case Code.Cpobj:
+			case Code.Cpblk:
+			case Code.Initobj:
+			case Code.Initblk:
+			case Code.Call:
+			case Code.Callvirt:
+			case Code.Calli:
+			case Code.Newobj:
+				return true;
+			}
+			return false;
+		}
+
+		void ForgetAddressTakenVariables() {
+			foreach (int index in addressTakenLocals)
+				SetLocal(index, GetUnknownLocal(index));
+			foreach (int index in addressTakenArgs)
+				SetArg(index, GetUnknownArg(index));
 		}
 
 		public void SetProtected(Value value) => protectedStackValues[value] = true;
@@ -262,6 +348,9 @@ namespace de4dot.blocks.cflow {
 		}
 
 		public void Emulate(Instruction instr) {
+			if ((addressTakenLocals.Count != 0 || addressTakenArgs.Count != 0) && MayWriteThroughPointer(instr.OpCode.Code))
+				ForgetAddressTakenVariables();
+
 			switch (instr.OpCode.Code) {
 			case Code.Starg:
 			case Code.Starg_S:	Emulate_Starg((Parameter)instr.Operand); break;
@@ -1275,6 +1364,8 @@ namespace de4dot.blocks.cflow {
 		void Emulate_Ldarga(Parameter arg) {
 			valueStack.PushUnknown();
 			MakeArgUnknown(arg);
+			if (arg != null)
+				addressTakenArgs.Add(arg.Index);
 		}
 
 		void Emulate_Ldloca(Local local) => Emulate_Ldloca(local == null ? -1 : local.Index);
@@ -1282,6 +1373,8 @@ namespace de4dot.blocks.cflow {
 		void Emulate_Ldloca(int index) {
 			valueStack.PushUnknown();
 			SetLocal(index, GetUnknownLocal(index));
+			if (index >= 0)
+				addressTakenLocals.Add(index);
 		}
 
 		void Emulate_Call(Instruction instr) => Emulate_Call(instr, (IMethod)instr.Operand);

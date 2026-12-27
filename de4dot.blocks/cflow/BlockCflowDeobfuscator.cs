@@ -18,12 +18,18 @@
 */
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using dnlib.DotNet.Emit;
 
 namespace de4dot.blocks.cflow {
 	class BlockCflowDeobfuscator : BlockDeobfuscator, IBranchHandler, ISwitchDispatchResolver {
 		Block? block;
+		protected override void Initialize(List<Block> allBlocks) {
+			base.Initialize(allBlocks);
+			instructionEmulator.TrackGraph(blocks!.Method, allBlocks);
+		}
+
 		InstructionEmulator instructionEmulator;
 		BranchEmulator branchEmulator;
 

@@ -226,21 +226,21 @@ namespace de4dot.blocks.cflow {
 			// An address may survive a direct assignment and cross block boundaries. Inspect
 			// the live graph, since this can be a rewrite that isn't in method.Body yet.
 			var addressed = new HashSet<Local>();
-			var addressedArgs = new HashSet<Parameter>();
 			foreach (var block in all) {
 				foreach (var instr in block.Instructions) {
 					if ((instr.OpCode.Code == Code.Ldloca || instr.OpCode.Code == Code.Ldloca_S) &&
 						instr.Instruction.Operand is Local local)
 						addressed.Add(local);
-					if ((instr.OpCode.Code == Code.Ldarga || instr.OpCode.Code == Code.Ldarga_S) &&
-						instr.Instruction.Operand is Parameter arg)
-						addressedArgs.Add(arg);
 				}
 			}
 
 			var variables = method.Body?.Variables;
 			var finallyWrites = new Dictionary<TryHandlerBlock, bool[]?>();
 
+			// Initialize resets the evaluation state for each configuration. Reuse the
+			// method-level caches so address discovery does not rescan the body per block.
+			var emulator = new InstructionEmulator();
+			emulator.TrackGraph(method, all);
 			var seen = new HashSet<Configuration>();
 			// A counter on a back edge can generate a fresh configuration on every visit.
 			// Search by distance so that one such path cannot starve a nearby exit.
@@ -332,7 +332,7 @@ namespace de4dot.blocks.cflow {
 				int emulateTo = endsInSwitch ? end - 1 : end;
 
 				Slot[] outStack, outLocals;
-				bool emulated = TryEmulate(method, config, instrs, emulateTo, localCount, addressed, addressedArgs,
+				bool emulated = TryEmulate(emulator, method, config, instrs, emulateTo, localCount,
 					out outStack, out outLocals);
 				if (!emulated) {
 					// Keep searching for exits, but a discarded stack (including a stack over
@@ -471,7 +471,7 @@ namespace de4dot.blocks.cflow {
 						if (!Mark(instr.Instruction.Operand as Local))
 							return null;
 					}
-					else if (MayWriteThroughPointer(code)) {
+					else if (InstructionEmulator.MayWriteThroughPointer(code)) {
 						foreach (var local in addressed) {
 							if (!Mark(local))
 								return null;
@@ -505,43 +505,16 @@ namespace de4dot.blocks.cflow {
 			schedule(block.FallThrough, stack, locals);
 		}
 
-		static bool MayWriteThroughPointer(Code code) {
-			switch (code) {
-			case Code.Stind_I:
-			case Code.Stind_I1:
-			case Code.Stind_I2:
-			case Code.Stind_I4:
-			case Code.Stind_I8:
-			case Code.Stind_R4:
-			case Code.Stind_R8:
-			case Code.Stind_Ref:
-			case Code.Stobj:
-			case Code.Stfld:
-			case Code.Initobj:
-			case Code.Cpobj:
-			case Code.Initblk:
-			case Code.Cpblk:
-			case Code.Call:
-			case Code.Calli:
-			case Code.Callvirt:
-			case Code.Newobj:
-				return true;
-			default:
-				return false;
-			}
-		}
-
 		/// <summary>
 		///     Run one block from <paramref name="config"/>'s incoming state and read the outgoing
 		///     stack and locals back out. False means the block could not be modelled at all.
 		/// </summary>
-		static bool TryEmulate(MethodDef method, Configuration config, IList<Instr> instrs, int emulateTo,
-				int localCount, HashSet<Local> addressed, HashSet<Parameter> addressedArgs,
+		static bool TryEmulate(InstructionEmulator emu, MethodDef method, Configuration config, IList<Instr> instrs, int emulateTo,
+				int localCount,
 				out Slot[] outStack, out Slot[] outLocals) {
 			outStack = new Slot[0];
 			outLocals = AllUnknown(localCount);
 			try {
-				var emu = new InstructionEmulator();
 				// NOT emulateFromFirstInstruction: that seeds every local from the zeroed cache when
 				// InitLocals is set, and only indices below MaxTrackedLocals are overwritten from the
 				// configuration below -- so every local past the ceiling would read back as a known 0
@@ -567,18 +540,8 @@ namespace de4dot.blocks.cflow {
 						emu.MakeLocalUnknown(local);
 				}
 
-				for (int i = 0; i < emulateTo; i++) {
-					var instr = instrs[i].Instruction;
-					emu.Emulate(instr);
-					// Slots don't record pointer identity. Widen only possible destinations,
-					// and do it before the next instruction can read a stale constant.
-					if ((addressed.Count != 0 || addressedArgs.Count != 0) && MayWriteThroughPointer(instr.OpCode.Code)) {
-						foreach (var local in addressed)
-							emu.MakeLocalUnknown(local);
-						foreach (var arg in addressedArgs)
-							emu.MakeArgUnknown(arg);
-					}
-				}
+				for (int i = 0; i < emulateTo; i++)
+					emu.Emulate(instrs[i].Instruction);
 
 				int depth = emu.StackSize();
 				if (depth > MaxStackDepth)

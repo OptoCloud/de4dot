@@ -25,6 +25,11 @@ using dnlib.DotNet.Emit;
 
 namespace de4dot.blocks.cflow {
 	class SwitchCflowDeobfuscator : BlockDeobfuscator, ISwitchDispatchResolver {
+		protected override void Initialize(List<Block> allBlocks) {
+			base.Initialize(allBlocks);
+			instructionEmulator.TrackGraph(blocks!.Method, allBlocks);
+		}
+
 		InstructionEmulator instructionEmulator = new InstructionEmulator();
 
 		public bool SuppressDispatchResolution { get; set; }
