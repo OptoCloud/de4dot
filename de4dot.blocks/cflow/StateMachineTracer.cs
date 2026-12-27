@@ -88,43 +88,7 @@ namespace de4dot.blocks.cflow {
 	///     A budget limit or failed emulation can prevent exploration from completing. In that
 	///     case the absence of a reachable exit only warrants Undecidable.
 	/// </summary>
-	public static partial class StateMachineTracer {
-		/// <summary>
-		/// Does one branch reach a normal terminal while another enters a region with
-		/// no path to any terminal? This is structural, not proof a branch is feasible.
-		/// Ignore detached blocks. Treat terminal instructions, including throw, as
-		/// exits. Exception transfers are outside this normal-flow comparison.
-		/// </summary>
-		public static bool HasClosedBranch(Blocks blocks) {
-			var all = blocks.MethodBlocks.GetAllBlocks();
-			if (all.Count < 2)
-				return false;
-			var reached = new HashSet<Block>();
-			var pending = new Stack<Block>();
-			var terminals = new Stack<Block>();
-			pending.Push(all[0]);
-			while (pending.Count > 0) {
-				var block = pending.Pop();
-				if (!reached.Add(block))
-					continue;
-				if (block.FallThrough == null && !(block.Targets?.Count > 0))
-					terminals.Push(block);
-				foreach (var target in block.GetTargets())
-					pending.Push(target);
-			}
-			if (terminals.Count == 0)
-				return false; // Whole-method nontermination belongs to Trace.
-			// Remove every reachable block that can get to any terminal.
-			while (terminals.Count > 0) {
-				var block = terminals.Pop();
-				if (!reached.Remove(block))
-					continue;
-				foreach (var predecessor in block.Sources)
-					terminals.Push(predecessor);
-			}
-			return reached.Count != 0;
-		}
-
+	public static class StateMachineTracer {
 		// Caps. Exhausting any of them yields Undecidable rather than a conclusion drawn from a partial
 		// exploration, which would be a guess wearing a proof's clothes.
 		const int MaxConfigurations = 4096;
