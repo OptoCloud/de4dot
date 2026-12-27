@@ -158,7 +158,7 @@ namespace de4dot.blocks.cflow {
 			if (type == null)
 				return new UnknownValue();
 			switch (type.ElementType) {
-			case ElementType.Boolean: return Int32Value.CreateUnknownBool();
+			case ElementType.Boolean: return Int32Value.CreateUnknownUInt8();
 			case ElementType.I1: return Int32Value.CreateUnknown();
 			case ElementType.U1: return Int32Value.CreateUnknownUInt8();
 			case ElementType.I2: return Int32Value.CreateUnknown();
@@ -199,16 +199,13 @@ namespace de4dot.blocks.cflow {
 				return value;
 
 			switch (type.ElementType) {
-			case ElementType.Boolean:
-				if (value.IsInt32())
-					return ((Int32Value)value).ToBoolean();
-				return Int32Value.CreateUnknownBool();
-
 			case ElementType.I1:
 				if (value.IsInt32())
 					return ((Int32Value)value).ToInt8();
 				return Int32Value.CreateUnknown();
 
+			// Boolean storage truncates to a byte, unlike a comparison with zero.
+			case ElementType.Boolean:
 			case ElementType.U1:
 				if (value.IsInt32())
 					return ((Int32Value)value).ToUInt8();
