@@ -33,6 +33,38 @@ namespace de4dot.blocks.tests {
 		}
 
 		[TestMethod]
+		[DataRow(0)]
+		[DataRow(1)]
+		public void RetryScanResetsIndexAndKeepsAllIterations(int start) {
+			var method = Fixture();
+			var index = method.Body.Variables[0];
+			var target = new Local(method.Module.CorLibTypes.Int32);
+			var visits = new Local(method.Module.CorLibTypes.Int32);
+			method.Body.Variables.Add(target);
+			method.Body.Variables.Add(visits);
+			var reset = IL.Ldc(start);
+			var body = IL.Ldloc(visits);
+			var retry = IL.Ldloc(target);
+			var test = IL.Ldloc(index);
+			IL.SetBody(method, IL.Ldarg(method, 0), IL.Stloc(target), IL.Ldc(0), IL.Stloc(visits),
+				reset, IL.Stloc(index), OpCodes.Br.ToInstruction(test),
+				body, IL.Ldc(1), IL.Op(OpCodes.Add), IL.Stloc(visits),
+				IL.Ldloc(index), IL.Ldloc(target), OpCodes.Beq.ToInstruction(retry),
+				IL.Ldloc(index), IL.Ldc(1), IL.Op(OpCodes.Add), IL.Stloc(index), OpCodes.Br.ToInstruction(test),
+				retry, IL.Ldc(1), IL.Op(OpCodes.Sub), IL.Stloc(target), OpCodes.Br.ToInstruction(reset),
+				test, IL.Ldc(3), OpCodes.Blt.ToInstruction(body), IL.Ldloc(visits), IL.Op(OpCodes.Ret));
+			var graph = new Blocks(method);
+			graph.RepartitionBlocks();
+			graph.RepartitionBlocks();
+			var header = graph.MethodBlocks.GetAllBlocks().Single(b => b.FirstInstr.Instruction == test);
+			Assert.AreEqual(start == 0 ? 3 : 2, header.Sources.Count);
+			var run = RunGraph(method, graph);
+			Assert.AreEqual(3 - start, run(-1));
+			Assert.AreEqual(3 - start, run(3));
+			Assert.AreEqual(start == 0 ? 9 : 5, run(2));
+		}
+
+		[TestMethod]
 		[DataRow(false)]
 		[DataRow(true)]
 		public void ChainedComparisonPreservesBothResults(bool replaceFirst) {

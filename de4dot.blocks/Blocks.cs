@@ -204,6 +204,7 @@ namespace de4dot.blocks {
 			MergeNopBlocks();
 			SplitSharedFallbacks();
 			StructureOptionalBooleanCalls();
+			InlineLoopResets();
 			foreach (var scopeBlock in GetAllScopeBlocks(methodBlocks)) {
 				try {
 					scopeBlock.RepartitionBlocks();
@@ -213,6 +214,39 @@ namespace de4dot.blocks {
 					Console.WriteLine("Null ref exception! Invalid metadata token in code? Method: {0:X8}: {1}", method.MDToken.Raw, method.FullName);
 					return;
 				}
+			}
+		}
+
+		// When one arm advances the scan and the other restarts it, keep
+		// the reset on the retry edge so both arms lead to the same test.
+		void InlineLoopResets() {
+			foreach (var reset in methodBlocks.GetAllBlocks()) {
+				var code = reset.Instructions;
+				if (!reset.IsFallThrough() || reset.Sources.Count != 2 || code.Count is not (2 or 4) ||
+					(code.Count == 4 && ((!code[0].IsLdloc() && !code[0].IsLdarg()) || !code[1].IsStloc())) ||
+					!reset.LastInstr.IsStloc() ||
+					!code[code.Count - 2].IsLdcI4() || code[code.Count - 2].GetLdcI4Value() != 0)
+					continue;
+				var test = reset.FallThrough!;
+				if (test.Parent != reset.Parent || test.Sources.Count != 2 || !test.IsConditionalBranch() ||
+					!test.FirstInstr.IsLdloc())
+					continue;
+				var index = Instr.GetLocalVar(locals, reset.LastInstr);
+				if (index == null || Instr.GetLocalVar(locals, test.FirstInstr) != index)
+					continue;
+				var step = test.Sources[0] == reset ? test.Sources[1] : test.Sources[0];
+				if (step.Sources.Count != 1 || !step.IsFallThrough() || step.Parent != reset.Parent ||
+					step.Instructions.Count != 4 || !step.FirstInstr.IsLdloc() || Instr.GetLocalVar(locals, step.FirstInstr) != index ||
+					!step.Instructions[1].IsLdcI4() || step.Instructions[1].GetLdcI4Value() != 1 ||
+					step.Instructions[2].OpCode.Code != Code.Add || !step.LastInstr.IsStloc() ||
+					Instr.GetLocalVar(locals, step.LastInstr) != index)
+					continue;
+				var fork = step.Sources[0];
+				if (!fork.IsConditionalBranch() || fork.Targets?.Count != 1 || fork.Parent != reset.Parent)
+					continue;
+				var retry = fork.FallThrough == step ? fork.Targets[0] : fork.FallThrough;
+				if (retry != null && retry.Parent == reset.Parent && retry.IsOnlySource(fork) && retry.CanAppend(reset))
+					retry.Append(reset);
 			}
 		}
 
