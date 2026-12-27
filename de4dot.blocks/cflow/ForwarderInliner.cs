@@ -118,6 +118,27 @@ namespace de4dot.blocks.cflow {
 			return false;
 		}
 
+		MethodDef? ResolveWrapper(IMethod reference) {
+			if (reference is MethodDef direct)
+				return direct;
+			var owner = DotNetUtils.GetType(module, reference.DeclaringType.ScopeType);
+			if (owner == null || owner.Module != module)
+				return null;
+
+			// A call through a constructed generic owner can reference a privatescope
+			// method by name. dnlib excludes these from ordinary signature lookup.
+			var comparer = new SigComparer(SigComparerOptions.PrivateScopeMethodIsComparable);
+			MethodDef? match = null;
+			foreach (var candidate in owner.Methods) {
+				if (candidate.Name != reference.Name || !comparer.Equals(candidate.MethodSig, reference.MethodSig))
+					continue;
+				if (match != null)
+					return null;
+				match = candidate;
+			}
+			return match;
+		}
+
 		public void Rewrite(MethodDef caller) {
 			if (targets.Count == 0 || !caller.HasBody)
 				return;
@@ -129,7 +150,7 @@ namespace de4dot.blocks.cflow {
 					reference is MethodSpec || !names.Contains(reference.Name) || reference.DeclaringType == null ||
 					(i > 0 && body[i - 1].OpCode.OpCodeType == OpCodeType.Prefix))
 					continue;
-				var wrapper = DotNetUtils.GetMethod2(module, reference);
+				var wrapper = ResolveWrapper(reference);
 				if (wrapper == null || !targets.TryGetValue(wrapper, out var target))
 					continue;
 				if (caller.DeclaringType != wrapper.DeclaringType &&
