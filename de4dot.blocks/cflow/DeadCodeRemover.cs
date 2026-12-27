@@ -18,6 +18,7 @@
 */
 
 using System.Collections.Generic;
+using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 
 namespace de4dot.blocks.cflow {
@@ -98,9 +99,36 @@ namespace de4dot.blocks.cflow {
 					if (divisor == 0 || (divisor == -1 && instr.OpCode.Code is Code.Div or Code.Rem))
 						return false;
 					break;
+				case Code.Ldfld:
+				case Code.Ldflda:
+				case Code.Ldind_I:
+				case Code.Ldind_I1:
+				case Code.Ldind_I2:
+				case Code.Ldind_I4:
+				case Code.Ldind_I8:
+				case Code.Ldind_R4:
+				case Code.Ldind_R8:
+				case Code.Ldind_Ref:
+				case Code.Ldind_U1:
+				case Code.Ldind_U2:
+				case Code.Ldind_U4:
+				case Code.Ldobj:
+					// A null or invalid address faults even when the value is discarded.
+					if (index == 0 || !IsValidAddress(block.Instructions[index - 1]))
+						return false;
+					break;
+				case Code.Ldsfld:
+				case Code.Ldsflda:
+					if (!IsInitialized(instr.Operand as IField))
+						return false;
+					break;
+				case Code.Newarr:
+					// A negative length throws.
+					if (index == 0 || !block.Instructions[index - 1].IsLdcI4() ||
+						block.Instructions[index - 1].GetLdcI4Value() < 0)
+						return false;
+					break;
 				case Code.Add:
-				case Code.Add_Ovf:
-				case Code.Add_Ovf_Un:
 				case Code.And:
 				case Code.Arglist:
 				case Code.Beq:
@@ -131,11 +159,9 @@ namespace de4dot.blocks.cflow {
 				case Code.Brfalse_S:
 				case Code.Brtrue:
 				case Code.Brtrue_S:
-				case Code.Castclass:
 				case Code.Ceq:
 				case Code.Cgt:
 				case Code.Cgt_Un:
-				case Code.Ckfinite:
 				case Code.Clt:
 				case Code.Clt_Un:
 				case Code.Constrained:
@@ -144,26 +170,6 @@ namespace de4dot.blocks.cflow {
 				case Code.Conv_I2:
 				case Code.Conv_I4:
 				case Code.Conv_I8:
-				case Code.Conv_Ovf_I:
-				case Code.Conv_Ovf_I1:
-				case Code.Conv_Ovf_I1_Un:
-				case Code.Conv_Ovf_I2:
-				case Code.Conv_Ovf_I2_Un:
-				case Code.Conv_Ovf_I4:
-				case Code.Conv_Ovf_I4_Un:
-				case Code.Conv_Ovf_I8:
-				case Code.Conv_Ovf_I8_Un:
-				case Code.Conv_Ovf_I_Un:
-				case Code.Conv_Ovf_U:
-				case Code.Conv_Ovf_U1:
-				case Code.Conv_Ovf_U1_Un:
-				case Code.Conv_Ovf_U2:
-				case Code.Conv_Ovf_U2_Un:
-				case Code.Conv_Ovf_U4:
-				case Code.Conv_Ovf_U4_Un:
-				case Code.Conv_Ovf_U8:
-				case Code.Conv_Ovf_U8_Un:
-				case Code.Conv_Ovf_U_Un:
 				case Code.Conv_R4:
 				case Code.Conv_R8:
 				case Code.Conv_R_Un:
@@ -200,34 +206,7 @@ namespace de4dot.blocks.cflow {
 				case Code.Ldc_I8:
 				case Code.Ldc_R4:
 				case Code.Ldc_R8:
-				case Code.Ldelem:
-				case Code.Ldelem_I:
-				case Code.Ldelem_I1:
-				case Code.Ldelem_I2:
-				case Code.Ldelem_I4:
-				case Code.Ldelem_I8:
-				case Code.Ldelem_R4:
-				case Code.Ldelem_R8:
-				case Code.Ldelem_Ref:
-				case Code.Ldelem_U1:
-				case Code.Ldelem_U2:
-				case Code.Ldelem_U4:
-				case Code.Ldelema:
-				case Code.Ldfld:
-				case Code.Ldflda:
 				case Code.Ldftn:
-				case Code.Ldind_I:
-				case Code.Ldind_I1:
-				case Code.Ldind_I2:
-				case Code.Ldind_I4:
-				case Code.Ldind_I8:
-				case Code.Ldind_R4:
-				case Code.Ldind_R8:
-				case Code.Ldind_Ref:
-				case Code.Ldind_U1:
-				case Code.Ldind_U2:
-				case Code.Ldind_U4:
-				case Code.Ldlen:
 				case Code.Ldloc:
 				case Code.Ldloc_0:
 				case Code.Ldloc_1:
@@ -237,28 +216,20 @@ namespace de4dot.blocks.cflow {
 				case Code.Ldloca:
 				case Code.Ldloca_S:
 				case Code.Ldnull:
-				case Code.Ldobj:
-				case Code.Ldsfld:
-				case Code.Ldsflda:
 				case Code.Ldstr:
 				case Code.Ldtoken:
-				case Code.Ldvirtftn:
 				case Code.Leave:
 				case Code.Leave_S:
 				case Code.Localloc:
 				case Code.Mkrefany:
 				case Code.Mul:
-				case Code.Mul_Ovf:
-				case Code.Mul_Ovf_Un:
 				case Code.Neg:
-				case Code.Newarr:
 				case Code.Nop:
 				case Code.Not:
 				case Code.Or:
 				case Code.Pop:
 				case Code.Readonly:
 				case Code.Refanytype:
-				case Code.Refanyval:
 				case Code.Ret:
 				case Code.Rethrow:
 				case Code.Shl:
@@ -266,18 +237,17 @@ namespace de4dot.blocks.cflow {
 				case Code.Shr_Un:
 				case Code.Sizeof:
 				case Code.Sub:
-				case Code.Sub_Ovf:
-				case Code.Sub_Ovf_Un:
 				case Code.Switch:
 				case Code.Tailcall:
 				case Code.Throw:
 				case Code.Unaligned:
-				case Code.Unbox:
-				case Code.Unbox_Any:
-				case Code.Volatile:
 				case Code.Xor:
 					break;
 
+				// Not listed, so kept: checked arithmetic and conversions, casts and unboxing,
+				// ckfinite, array element and length loads, ldvirtftn and refanyval all throw
+				// on some operand.
+				case Code.Volatile: // A discarded volatile read still has acquire semantics.
 				case Code.Call:
 				case Code.Calli:
 				case Code.Callvirt:
@@ -320,6 +290,26 @@ namespace de4dot.blocks.cflow {
 			}
 
 			return true;
+		}
+
+		// The address of a local, an argument or a static field is never null.
+		static bool IsValidAddress(Instr instr) =>
+			instr.OpCode.Code is Code.Ldloca or Code.Ldloca_S or Code.Ldarga or Code.Ldarga_S or Code.Ldsflda;
+
+		// A static field access can be the first one to its type, which runs the type
+		// initializer. It is only dead if there is none to run, or it has already started
+		// because this method is a static member of that same precisely initialized type.
+		bool IsInitialized(IField? field) {
+			var type = field?.DeclaringType as TypeDef ?? field?.ResolveFieldDef()?.DeclaringType;
+			if (type == null)
+				return false;
+			if (type.FindStaticConstructor() == null)
+				return true;
+			if (type.HasGenericParameters || field!.DeclaringType != type)
+				return false;
+			var method = blocks?.Method;
+			return method != null && method.DeclaringType == type && method.IsStatic &&
+				(method.IsStaticConstructor || !type.IsBeforeFieldInit);
 		}
 
 		class InstructionExpressionFinder {
@@ -366,7 +356,8 @@ namespace de4dot.blocks.cflow {
 						if (!Find(ref index, addIt && !otherExpr))
 							break;
 					}
-					else if (pushes != 0 || pops != 0) {
+					else if (pushes != 0 || pops != 0 || instr.OpCode.OpCodeType == OpCodeType.Prefix) {
+						// A prefix left behind would apply to whatever instruction follows.
 						if (addIt)
 							AddIndex(index);
 					}
