@@ -60,7 +60,7 @@ namespace de4dot.blocks.cflow {
 		public static Int64Value Conv_U8(Int64Value a) => a;
 
 		public static Int64Value Conv_U8(Real8Value a) {
-			if (!a.IsValid)
+			if (!a.FitsInteger(0d, 18446744073709551616d))
 				return CreateUnknown();
 			return new Int64Value((long)(ulong)a.Value);
 		}
@@ -78,7 +78,7 @@ namespace de4dot.blocks.cflow {
 		public static Int64Value Conv_I8(Int64Value a) => a;
 
 		public static Int64Value Conv_I8(Real8Value a) {
-			if (!a.IsValid)
+			if (!a.FitsInteger(-9223372036854775808d, 9223372036854775808d))
 				return CreateUnknown();
 			return new Int64Value((long)a.Value);
 		}
@@ -186,14 +186,16 @@ namespace de4dot.blocks.cflow {
 		public static Int64Value Conv_Ovf_U8_Un(Int64Value a) => a;
 
 		public static Real8Value Conv_R_Un(Int64Value a) {
-			if (a.AllBitsValid())
-				return new Real8Value((float)(ulong)a.Value);
+			// Beyond the exact integer range a following conv.r4 may be fused
+			// with conv.r.un or rounded twice, depending on the target runtime.
+			if (a.AllBitsValid() && (ulong)a.Value <= (1UL << 53))
+				return new Real8Value((double)(ulong)a.Value);
 			return Real8Value.CreateUnknown();
 		}
 
 		public static Real8Value Conv_R4(Int64Value a) {
-			if (a.AllBitsValid())
-				return new Real8Value((float)(long)a.Value);
+			if (a.AllBitsValid() && a.Value >= -(1L << 53) && a.Value <= (1L << 53))
+				return Real8Value.FromSingle(a.Value);
 			return Real8Value.CreateUnknown();
 		}
 

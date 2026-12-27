@@ -166,7 +166,7 @@ namespace de4dot.blocks.cflow {
 
 			case ElementType.R8:
 				if (value.IsReal8())
-					return value;
+					return Real8Value.Conv_R8((Real8Value)value);
 				return new UnknownValue();
 			}
 			return value;
@@ -295,7 +295,7 @@ namespace de4dot.blocks.cflow {
 			case Code.Ldc_I4:	valueStack.Push(new Int32Value((int)instr.Operand)); break;
 			case Code.Ldc_I4_S:	valueStack.Push(new Int32Value((sbyte)instr.Operand)); break;
 			case Code.Ldc_I8:	valueStack.Push(new Int64Value((long)instr.Operand)); break;
-			case Code.Ldc_R4:	valueStack.Push(new Real8Value((float)instr.Operand)); break;
+			case Code.Ldc_R4:	valueStack.Push(Real8Value.FromSingle((float)instr.Operand)); break;
 			case Code.Ldc_R8:	valueStack.Push(new Real8Value((double)instr.Operand)); break;
 			case Code.Ldc_I4_0:	valueStack.Push(Int32Value.Zero); break;
 			case Code.Ldc_I4_1:	valueStack.Push(Int32Value.One); break;

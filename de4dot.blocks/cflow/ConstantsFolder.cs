@@ -158,7 +158,7 @@ namespace de4dot.blocks.cflow {
 					else if (tos.IsReal8()) {
 						var val = (Real8Value)tos;
 						if (val.IsValid)
-							newInstr = GetLoadRealInstruction(val.Value);
+							newInstr = GetLoadRealInstruction(val);
 					}
 					if (newInstr != null) {
 						block.Insert(i + 1, Instruction.Create(OpCodes.Pop));
@@ -220,12 +220,8 @@ namespace de4dot.blocks.cflow {
 			return false;
 		}
 
-		static Instruction GetLoadRealInstruction(double value) {
-			var floatVal = (float)value;
-			if (floatVal == value || double.IsNaN(value))
-				return OpCodes.Ldc_R4.ToInstruction(floatVal);
-			return OpCodes.Ldc_R8.ToInstruction(value);
-		}
+		static Instruction GetLoadRealInstruction(Real8Value value) =>
+			value.IsSingle ? OpCodes.Ldc_R4.ToInstruction((float)value.Value) : OpCodes.Ldc_R8.ToInstruction(value.Value);
 
 		bool FixLoadInstruction(Block block, int index, Value value) {
 			if (value.IsInt32()) {
