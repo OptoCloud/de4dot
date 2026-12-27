@@ -31,8 +31,8 @@
 {
   .method public static string  test() cil managed
   {
-    // Code size       18 (0x12)
-    .maxstack  3
+    // Code size       12 (0xc)
+    .maxstack  2
     .locals init (string V_0,
              string V_1)
     IL_0000:  ldnull
@@ -41,12 +41,9 @@
     IL_0003:  stloc.1
     IL_0004:  ldloc.0
     IL_0005:  ldloc.1
-    IL_0006:  ldc.i4.0
-    IL_0007:  brtrue     IL_0000
-
-    IL_000c:  call       string [mscorlib]System.String::Concat(string,
+    IL_0006:  call       string [mscorlib]System.String::Concat(string,
                                                                 string)
-    IL_0011:  ret
+    IL_000b:  ret
   } // end of method C::test
 
 } // end of class C
