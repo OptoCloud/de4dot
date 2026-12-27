@@ -1355,9 +1355,19 @@ namespace de4dot.blocks.cflow {
 		// Materializing the box instead stores only the declared width. Keep an
 		// integer constant only when both executions agree, including sign extension.
 		static Value StableBoxValue(Instruction instr, Value value) {
-			if (value is not Int32Value number)
+			if (value is not (Int32Value or Real8Value))
 				return value;
 			var type = (instr.Operand as ITypeDefOrRef).ToTypeSig(false);
+			if (value is Real8Value real) {
+				// Even an exactly representable double becomes a single for later
+				// arithmetic. If the box is elided, the wider result may survive.
+				if (type?.ElementType == ElementType.R4 && real.IsValid && (float)real.Value == real.Value)
+					return real.ToSingle();
+				if (type?.ElementType == ElementType.R8 && !real.IsSingle)
+					return real;
+				return Real8Value.CreateUnknown();
+			}
+			var number = (Int32Value)value;
 			if (type?.ElementType is ElementType.I4 or ElementType.U4)
 				return number;
 			if (!number.AllBitsValid())

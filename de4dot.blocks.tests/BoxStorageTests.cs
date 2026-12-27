@@ -63,6 +63,50 @@ namespace de4dot.blocks.tests {
 			body.Add(IL.Op(OpCodes.Ceq));
 			body.Add(IL.Op(OpCodes.Ret));
 			IL.SetBody(method, body.ToArray());
+			AssertCleanupPreservesResult(module, method);
+		}
+
+		[TestMethod]
+		[DataRow(16777217d, false, false)]
+		[DataRow(16777216d, true, false)]
+		[DataRow(16777216d, true, true)]
+		[DataRow(1.5d, false, false)]
+		public void BoxedFloatComparisonMatchesRuntime(double input, bool addOne, bool widen) {
+			CheckFloat(input, addOne, widen, false);
+			CheckFloat(input, addOne, widen, true);
+		}
+
+		static void CheckFloat(double input, bool addOne, bool widen, bool throughLocal) {
+			using var module = IL.Module();
+			new AssemblyDefUser("SingleBox" + Guid.NewGuid().ToString("N"), new Version(1, 0)).Modules.Add(module);
+			var type = IL.AddType(module);
+			type.Attributes = TypeAttributes.Public;
+			var target = (widen ? module.CorLibTypes.Double : module.CorLibTypes.Single).TypeDefOrRef;
+			var method = new MethodDefUser("Run", MethodSig.CreateStatic(module.CorLibTypes.Int32),
+				MethodAttributes.Public | MethodAttributes.Static) { Body = new CilBody() };
+			type.Methods.Add(method);
+			method.Body.Variables.Add(new Local(module.CorLibTypes.Object));
+			var body = new List<Instruction> {
+				widen ? OpCodes.Ldc_R4.ToInstruction((float)input) : OpCodes.Ldc_R8.ToInstruction(input),
+				OpCodes.Box.ToInstruction(target),
+			};
+			if (throughLocal) {
+				body.Add(IL.Op(OpCodes.Stloc_0));
+				body.Add(IL.Op(OpCodes.Ldloc_0));
+			}
+			body.Add(OpCodes.Unbox_Any.ToInstruction(target));
+			if (addOne) {
+				body.Add(OpCodes.Ldc_R4.ToInstruction(1f));
+				body.Add(IL.Op(OpCodes.Add));
+			}
+			body.Add(OpCodes.Ldc_R8.ToInstruction(input));
+			body.Add(IL.Op(OpCodes.Ceq));
+			body.Add(IL.Op(OpCodes.Ret));
+			IL.SetBody(method, body.ToArray());
+			AssertCleanupPreservesResult(module, method);
+		}
+
+		static void AssertCleanupPreservesResult(ModuleDef module, MethodDef method) {
 			int before = Execute(module);
 			var blocks = new Blocks(method);
 			var cleaner = new BlocksCflowDeobfuscator();
