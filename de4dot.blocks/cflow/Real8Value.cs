@@ -21,6 +21,12 @@ namespace de4dot.blocks.cflow {
 	public class Real8Value : Value {
 		public readonly double Value;
 		public readonly bool IsValid;
+		// A numerically exact single and double still round differently in the next operation.
+		internal readonly bool IsSingle;
+
+		internal static Real8Value FromSingle(float value) => new Real8Value(value, true, true);
+
+		Real8Value(double value, bool isValid, bool isSingle) : this(value, isValid) => IsSingle = isSingle;
 
 		public Real8Value(double value)
 			: base(ValueType.Real8) {
@@ -36,46 +42,65 @@ namespace de4dot.blocks.cflow {
 
 		public static Real8Value CreateUnknown() => new Real8Value(0, false);
 
+		// Unchecked conversions outside the target range vary across runtimes.
+		// Use an exclusive upper bound since double cannot represent Int64.MaxValue.
+		internal bool FitsInteger(double min, double limit) {
+			if (!IsValid)
+				return false;
+			double truncated = System.Math.Truncate(Value);
+			return truncated >= min && truncated < limit;
+		}
+
 		public Real8Value ToSingle() {
 			if (!IsValid)
 				return CreateUnknown();
-			return new Real8Value((float)Value);
+			return FromSingle((float)Value);
 		}
 
 		public static Real8Value Add(Real8Value a, Real8Value b) {
 			if (!a.IsValid || !b.IsValid)
 				return CreateUnknown();
+			if (a.IsSingle && b.IsSingle)
+				return FromSingle((float)a.Value + (float)b.Value);
 			return new Real8Value(a.Value + b.Value);
 		}
 
 		public static Real8Value Sub(Real8Value a, Real8Value b) {
 			if (!a.IsValid || !b.IsValid)
 				return CreateUnknown();
+			if (a.IsSingle && b.IsSingle)
+				return FromSingle((float)a.Value - (float)b.Value);
 			return new Real8Value(a.Value - b.Value);
 		}
 
 		public static Real8Value Mul(Real8Value a, Real8Value b) {
 			if (!a.IsValid || !b.IsValid)
 				return CreateUnknown();
+			if (a.IsSingle && b.IsSingle)
+				return FromSingle((float)a.Value * (float)b.Value);
 			return new Real8Value(a.Value * b.Value);
 		}
 
 		public static Real8Value Div(Real8Value a, Real8Value b) {
 			if (!a.IsValid || !b.IsValid)
 				return CreateUnknown();
+			if (a.IsSingle && b.IsSingle)
+				return FromSingle((float)a.Value / (float)b.Value);
 			return new Real8Value(a.Value / b.Value);
 		}
 
 		public static Real8Value Rem(Real8Value a, Real8Value b) {
 			if (!a.IsValid || !b.IsValid)
 				return CreateUnknown();
+			if (a.IsSingle && b.IsSingle)
+				return FromSingle((float)a.Value % (float)b.Value);
 			return new Real8Value(a.Value % b.Value);
 		}
 
 		public static Real8Value Neg(Real8Value a) {
 			if (!a.IsValid)
 				return CreateUnknown();
-			return new Real8Value(-a.Value);
+			return a.IsSingle ? FromSingle(-(float)a.Value) : new Real8Value(-a.Value);
 		}
 
 		public static Real8Value Add_Ovf(Real8Value a, Real8Value b) => CreateUnknown();
@@ -103,11 +128,11 @@ namespace de4dot.blocks.cflow {
 		public static Real8Value Conv_R_Un(Real8Value a) => CreateUnknown();
 		public static Real8Value Conv_R4(Real8Value a) {
 			if (a.IsValid)
-				return new Real8Value((float)a.Value);
+				return FromSingle((float)a.Value);
 			return CreateUnknown();
 		}
 
-		public static Real8Value Conv_R8(Real8Value a) => a;
+		public static Real8Value Conv_R8(Real8Value a) => a.IsSingle ? new Real8Value(a.Value) : a;
 		public static Int32Value Ceq(Real8Value a, Real8Value b) => Int32Value.Create(CompareEq(a, b));
 		public static Int32Value Cgt(Real8Value a, Real8Value b) => Int32Value.Create(CompareGt(a, b));
 		public static Int32Value Cgt_Un(Real8Value a, Real8Value b) => Int32Value.Create(CompareGt_Un(a, b));
@@ -132,7 +157,15 @@ namespace de4dot.blocks.cflow {
 			return Bool3.Unknown;
 		}
 
-		public static Bool3 CompareGt_Un(Real8Value a, Real8Value b) => Bool3.Unknown;//TODO:
+		// Floating .un branches accept unordered operands (NaN). Negate the
+		// opposite ordered comparison without treating an unknown value as NaN.
+		static Bool3 Negate(Bool3 result) => result switch {
+			Bool3.True => Bool3.False,
+			Bool3.False => Bool3.True,
+			_ => Bool3.Unknown,
+		};
+
+		public static Bool3 CompareGt_Un(Real8Value a, Real8Value b) => Negate(CompareLe(a, b));
 
 		public static Bool3 CompareGe(Real8Value a, Real8Value b) {
 			if (a.IsValid && b.IsValid)
@@ -140,7 +173,7 @@ namespace de4dot.blocks.cflow {
 			return Bool3.Unknown;
 		}
 
-		public static Bool3 CompareGe_Un(Real8Value a, Real8Value b) => Bool3.Unknown;//TODO:
+		public static Bool3 CompareGe_Un(Real8Value a, Real8Value b) => Negate(CompareLt(a, b));
 
 		public static Bool3 CompareLe(Real8Value a, Real8Value b) {
 			if (a.IsValid && b.IsValid)
@@ -148,7 +181,7 @@ namespace de4dot.blocks.cflow {
 			return Bool3.Unknown;
 		}
 
-		public static Bool3 CompareLe_Un(Real8Value a, Real8Value b) => Bool3.Unknown;//TODO:
+		public static Bool3 CompareLe_Un(Real8Value a, Real8Value b) => Negate(CompareGt(a, b));
 
 		public static Bool3 CompareLt(Real8Value a, Real8Value b) {
 			if (a.IsValid && b.IsValid)
@@ -156,7 +189,7 @@ namespace de4dot.blocks.cflow {
 			return Bool3.Unknown;
 		}
 
-		public static Bool3 CompareLt_Un(Real8Value a, Real8Value b) => Bool3.Unknown;//TODO:
+		public static Bool3 CompareLt_Un(Real8Value a, Real8Value b) => Negate(CompareGe(a, b));
 		public static Bool3 CompareTrue(Real8Value a) => Bool3.Unknown;
 		public static Bool3 CompareFalse(Real8Value a) => Bool3.Unknown;
 

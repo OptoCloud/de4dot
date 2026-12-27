@@ -76,7 +76,7 @@ namespace de4dot.blocks.cflow {
 		}
 
 		public static Int32Value Conv_U1(Real8Value a) {
-			if (!a.IsValid)
+			if (!a.FitsInteger(0d, 256d))
 				return CreateUnknownUInt8();
 			return new Int32Value((int)(byte)a.Value);
 		}
@@ -94,7 +94,7 @@ namespace de4dot.blocks.cflow {
 		}
 
 		public static Int32Value Conv_I1(Real8Value a) {
-			if (!a.IsValid)
+			if (!a.FitsInteger(-128d, 128d))
 				return CreateUnknown();
 			return new Int32Value((int)(sbyte)a.Value);
 		}
@@ -109,7 +109,7 @@ namespace de4dot.blocks.cflow {
 		}
 
 		public static Int32Value Conv_U2(Real8Value a) {
-			if (!a.IsValid)
+			if (!a.FitsInteger(0d, 65536d))
 				return CreateUnknownUInt16();
 			return new Int32Value((int)(ushort)a.Value);
 		}
@@ -127,7 +127,7 @@ namespace de4dot.blocks.cflow {
 		}
 
 		public static Int32Value Conv_I2(Real8Value a) {
-			if (!a.IsValid)
+			if (!a.FitsInteger(-32768d, 32768d))
 				return CreateUnknown();
 			return new Int32Value((int)(short)a.Value);
 		}
@@ -135,7 +135,7 @@ namespace de4dot.blocks.cflow {
 		public static Int32Value Conv_U4(Int32Value a) => a;
 		public static Int32Value Conv_U4(Int64Value a) => new Int32Value((int)(uint)a.Value, (uint)a.ValidMask);
 		public static Int32Value Conv_U4(Real8Value a) {
-			if (!a.IsValid)
+			if (!a.FitsInteger(0d, 4294967296d))
 				return CreateUnknown();
 			return new Int32Value((int)(uint)a.Value);
 		}
@@ -144,7 +144,7 @@ namespace de4dot.blocks.cflow {
 		public static Int32Value Conv_I4(Int64Value a) => new Int32Value((int)a.Value, (uint)a.ValidMask);
 
 		public static Int32Value Conv_I4(Real8Value a) {
-			if (!a.IsValid)
+			if (!a.FitsInteger(-2147483648d, 2147483648d))
 				return CreateUnknown();
 			return new Int32Value((int)a.Value);
 		}
@@ -250,7 +250,7 @@ namespace de4dot.blocks.cflow {
 
 		public static Real8Value Conv_R4(Int32Value a) {
 			if (a.AllBitsValid())
-				return new Real8Value((double)(int)a.Value);
+				return Real8Value.FromSingle(a.Value);
 			return Real8Value.CreateUnknown();
 		}
 
