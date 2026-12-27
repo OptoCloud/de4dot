@@ -101,7 +101,9 @@ namespace de4dot.blocks.tests {
 		}
 
 		[TestMethod]
-		public void ForwarderChainKeepsTheRemainingCallTarget() {
+		[DataRow(true)]
+		[DataRow(false)]
+		public void ForwarderChainReachesFinalCallInEitherOrder(bool callerFirst) {
 			var (module, wrapper, caller) = Example();
 			var next = new MethodDefUser("Next", wrapper.MethodSig, MethodAttributes.Static | MethodAttributes.Private);
 			wrapper.DeclaringType.Methods.Add(next);
@@ -109,11 +111,30 @@ namespace de4dot.blocks.tests {
 			wrapper.Body = new CilBody();
 			IL.SetBody(wrapper, IL.Op(OpCodes.Ldarg_0), OpCodes.Call.ToInstruction(next), IL.Op(OpCodes.Ret));
 			var pass = new ForwarderInliner(module);
-			pass.Rewrite(wrapper);
-			pass.Rewrite(caller);
+			pass.Rewrite(callerFirst ? caller : wrapper);
+			pass.Rewrite(callerFirst ? wrapper : caller);
 			pass.RemoveUnused();
-			Assert.IsNotNull(next.DeclaringType);
+			Assert.AreEqual("Abs", ((IMethod)caller.Body.Instructions[1].Operand).Name.String);
+			Assert.IsNull(wrapper.DeclaringType);
+			Assert.IsNull(next.DeclaringType);
 			Assert.AreEqual(5, Execute(module, -5));
+		}
+
+		[TestMethod]
+		public void ForwarderCycleKeepsOriginalEdges() {
+			var (module, wrapper, caller) = Example();
+			var other = new MethodDefUser("Other", wrapper.MethodSig, MethodAttributes.Static | MethodAttributes.Private) { Body = new CilBody() };
+			wrapper.DeclaringType.Methods.Add(other);
+			IL.SetBody(other, IL.Op(OpCodes.Ldarg_0), OpCodes.Call.ToInstruction(wrapper), IL.Op(OpCodes.Ret));
+			wrapper.Body.Instructions[1].Operand = other;
+			var pass = new ForwarderInliner(module);
+			pass.Rewrite(caller);
+			pass.Rewrite(wrapper);
+			pass.Rewrite(other);
+			pass.RemoveUnused();
+			Assert.AreSame(wrapper, caller.Body.Instructions[1].Operand);
+			Assert.AreSame(other, wrapper.Body.Instructions[1].Operand);
+			Assert.AreSame(wrapper, other.Body.Instructions[1].Operand);
 		}
 
 		[TestMethod]

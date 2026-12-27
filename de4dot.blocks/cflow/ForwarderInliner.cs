@@ -143,6 +143,7 @@ namespace de4dot.blocks.cflow {
 			if (targets.Count == 0 || !caller.HasBody)
 				return;
 			var access = new AccessChecker(caller.DeclaringType);
+			var chain = new HashSet<MethodDef>();
 			var body = caller.Body.Instructions;
 			for (int i = 0; i < body.Count; i++) {
 				var call = body[i];
@@ -150,16 +151,31 @@ namespace de4dot.blocks.cflow {
 					reference is MethodSpec || !names.Contains(reference.Name) || reference.DeclaringType == null ||
 					(i > 0 && body[i - 1].OpCode.OpCodeType == OpCodeType.Prefix))
 					continue;
-				var wrapper = ResolveWrapper(reference);
-				if (wrapper == null || !targets.TryGetValue(wrapper, out var target))
-					continue;
-				if (caller.DeclaringType != wrapper.DeclaringType &&
-					(access.CanAccess(target.Operand) != true || !CanAccessReceiver(caller.DeclaringType, target)))
+				// Follow the original targets, independent of the order callers are visited.
+				// Check each substitution from the final caller's access context.
+				chain.Clear();
+				Instruction? target = null;
+				while (ResolveWrapper(reference) is MethodDef wrapper && targets.TryGetValue(wrapper, out var next)) {
+					if (wrapper == caller || !chain.Add(wrapper)) {
+						target = null;
+						break;
+					}
+					if (caller.DeclaringType != wrapper.DeclaringType &&
+						(access.CanAccess(next.Operand) != true || !CanAccessReceiver(caller.DeclaringType, next))) {
+						chain.Remove(wrapper);
+						break;
+					}
+					target = next;
+					if (next.OpCode != OpCodes.Call || next.Operand is not IMethod callee || !names.Contains(callee.Name))
+						break;
+					reference = callee;
+				}
+				if (target == null)
 					continue;
 				// Keep the instruction object so branches and handler boundaries remain valid.
 				call.OpCode = target.OpCode;
 				call.Operand = target.Operand;
-				rewritten.Add(wrapper);
+				rewritten.UnionWith(chain);
 			}
 		}
 
