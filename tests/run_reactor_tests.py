@@ -341,6 +341,13 @@ EXPECTATIONS = [
                     .replace("switch (FIRST", "ldc.i4.1\n      sub\n      switch (FIRST"),
                 body_pattern=r"(?s)\b(?:blt|bge)(?:\.s)?\s+IL_\w+.*\bsub\b.*\bswitch\b.*\bsub\b.*\bswitch\b",
                 il_contains=["ldc.i4.m1"]),
+    # A polling loop forces the per-site resolver. The private default
+    # must inherit state 1 even though the selector subtracts a lower bound.
+    Expectation("runtime_offset_default", body_lacks=["rem.un"], switch_returns=([0, 1, 2], -1),
+                body_pattern=r"(?s)\bsub\b.*\bswitch\b",
+                source=lambda: (FIXTURES / "runtime_default.il").read_text()
+                    .replace("READ:\n", "READ:\n      ldsfld int32 Target::selection\n      brfalse READ\n")
+                    .replace("switch (FIRST", "ldc.i4.1\n      sub\n      switch (FIRST")),
     Expectation("runtime_default", body_lacks=["rem.un"], switch_returns=([0, 1, 2], -1)),
     # A payload before the selector must run once, and the unmatched
     # selection must still see the state that entered this case.

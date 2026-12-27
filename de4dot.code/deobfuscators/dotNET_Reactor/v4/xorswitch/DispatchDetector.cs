@@ -77,7 +77,12 @@ static class DispatchDetector {
 					continue;
 				// Payload before the selector may include calls and stores. Its
 				// effects stay in place, but the dispatch local must be unchanged.
-				var load = arm.Instructions[arm.Instructions.Count - 2];
+				// Compilers normalize a nonzero first label with index - constant.
+				// Only inspect the load. The subtraction stays in the emitted selector.
+				int index = arm.Instructions.Count - 2;
+				if (index >= 2 && arm.Instructions[index].OpCode.Code == Code.Sub && arm.Instructions[index - 1].IsLdcI4())
+					index -= 2;
+				var load = arm.Instructions[index];
 				if (arm.Instructions.Any(i => i.IsStloc() && Instr.GetLocalVar(blocks.Locals, i) == stateVar))
 					continue;
 				if (!load.IsLdarg() && !(load.IsLdloc() && Instr.GetLocalVar(blocks.Locals, load) != stateVar))
