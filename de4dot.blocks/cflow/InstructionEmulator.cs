@@ -279,18 +279,18 @@ namespace de4dot.blocks.cflow {
 
 		void SetArg(int index, Value value) {
 			if (addressTakenArgs.Contains(index))
-				EscapeThroughPointer(value);
+				EscapeMutableValue(value);
 			if (0 <= index && index < args.Count)
 				args[index] = TruncateValue(value, GetArgType(index));
 		}
 
-		// A pointer to a variable also reaches the array that variable refers to: ldind.ref hands
-		// the reference back as a value that is no longer recognised as the tracked array, and a
-		// callee given the pointer can store elements directly. Other copies of the reference
-		// would keep reporting the old elements, so the array stops being tracked.
-		static void EscapeThroughPointer(Value value) {
+		// Losing track of a reference also loses track of mutations through that alias.
+		// This includes addresses of locals or arguments containing the reference.
+		static void EscapeMutableValue(Value value) {
 			if (value is TrackedArrayValue tracked)
 				tracked.Escape();
+			else if (value is BoxedValue box)
+				box.HasEscaped = true;
 		}
 
 		Value GetUnknownArg(int index) => GetUnknownValue(GetArgType(index));
@@ -314,7 +314,7 @@ namespace de4dot.blocks.cflow {
 
 		void SetLocal(int index, Value value) {
 			if (addressTakenLocals.Contains(index))
-				EscapeThroughPointer(value);
+				EscapeMutableValue(value);
 			if (0 <= index && index < locals.Count)
 				locals[index] = TruncateValue(value, localDefs[index].Type);
 		}
@@ -436,7 +436,7 @@ namespace de4dot.blocks.cflow {
 			case Code.Callvirt:	Emulate_Callvirt(instr); break;
 
 			case Code.Castclass: Emulate_Castclass(instr); break;
-			case Code.Isinst:	Emulate_Isinst(instr); break;
+			case Code.Isinst:	Emulate_Castclass(instr); break;
 
 			case Code.Add_Ovf:	Emulate_Add_Ovf(instr); break;
 			case Code.Add_Ovf_Un: Emulate_Add_Ovf_Un(instr); break;
@@ -631,8 +631,7 @@ namespace de4dot.blocks.cflow {
 			if (count < 0)
 				count = valueStack.Size;
 			for (int i = 0; i < count; i++) {
-				if (valueStack.Pop() is TrackedArrayValue tracked)
-					tracked.Escape();
+				EscapeMutableValue(valueStack.Pop());
 			}
 		}
 
@@ -699,6 +698,7 @@ namespace de4dot.blocks.cflow {
 
 		void Emulate_Stelem(Instruction instr) {
 			var val = valueStack.Pop();
+			EscapeMutableValue(val);
 			var idxValue = valueStack.Pop();
 			var obj = valueStack.Pop();
 			if (obj is not TrackedArrayValue tracked || tracked.HasEscaped)
@@ -1353,10 +1353,12 @@ namespace de4dot.blocks.cflow {
 
 		void Emulate_Unbox_Any(Instruction instr) {
 			var val1 = valueStack.Pop();
-			if (val1.IsBoxed())
-				valueStack.Push(((BoxedValue)val1).value);
-			else
+			if (val1 is BoxedValue { HasEscaped: false } box)
+				valueStack.Push(box.value);
+			else {
+				EscapeMutableValue(val1);
 				valueStack.PushUnknown();
+			}
 		}
 
 		void Emulate_Starg(Parameter arg) => SetArg(arg == null ? -1 : arg.Index, valueStack.Pop());
@@ -1365,7 +1367,7 @@ namespace de4dot.blocks.cflow {
 
 		void Emulate_Ldarga(Parameter arg) {
 			valueStack.PushUnknown();
-			EscapeThroughPointer(GetArg(arg));
+			EscapeMutableValue(GetArg(arg));
 			MakeArgUnknown(arg);
 			if (arg != null)
 				addressTakenArgs.Add(arg.Index);
@@ -1375,7 +1377,7 @@ namespace de4dot.blocks.cflow {
 
 		void Emulate_Ldloca(int index) {
 			valueStack.PushUnknown();
-			EscapeThroughPointer(GetLocal(index));
+			EscapeMutableValue(GetLocal(index));
 			SetLocal(index, GetUnknownLocal(index));
 			if (index >= 0)
 				addressTakenLocals.Add(index);
@@ -1399,17 +1401,7 @@ namespace de4dot.blocks.cflow {
 			var val1 = valueStack.Pop();
 			// The cast result is opaque, so a store through it would not be seen. Forfeit the array
 			// rather than let the original reference keep claiming to know its elements.
-			if (val1 is TrackedArrayValue castTracked)
-				castTracked.Escape();
-
-			if (val1.IsNull())
-				valueStack.Push(val1);
-			else
-				valueStack.PushUnknown();
-		}
-
-		void Emulate_Isinst(Instruction instr) {
-			var val1 = valueStack.Pop();
+			EscapeMutableValue(val1);
 
 			if (val1.IsNull())
 				valueStack.Push(val1);
