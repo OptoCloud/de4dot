@@ -20,6 +20,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 
 namespace de4dot.blocks.cflow {
@@ -65,6 +66,9 @@ namespace de4dot.blocks.cflow {
 
 			bool deadStores = false;
 			for (int i = 0; i < blocks.Locals.Count; i++) {
+				// Stores can start or end a GC pin even if the local is never read.
+				if (blocks.Locals[i].Type.RemoveModifiers() is PinnedSig)
+					continue;
 				var flags = localFlags[i];
 				if ((flags & AccessFlags.Read) == AccessFlags.None) {
 					deadLocals[i] = true;
