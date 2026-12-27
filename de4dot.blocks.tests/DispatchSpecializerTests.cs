@@ -33,6 +33,40 @@ namespace de4dot.blocks.tests {
 		}
 
 		[TestMethod]
+		[DataRow(false)]
+		[DataRow(true)]
+		public void ChainedComparisonPreservesBothResults(bool replaceFirst) {
+			var method = Fixture();
+			var local = method.Body.Variables[0];
+			var zero = IL.Ldc(0);
+			var check = IL.Op(OpCodes.Dup);
+			var missing = IL.Ldc(0);
+			var join = IL.Stloc(local);
+			var no = IL.Ldc(-1);
+			var code = new List<Instruction> {
+				IL.Ldarg(method, 0), OpCodes.Brfalse.ToInstruction(zero),
+				IL.Ldarg(method, 0), IL.Ldc(2), IL.Op(OpCodes.Ceq), OpCodes.Br.ToInstruction(check),
+				zero, check, OpCodes.Brfalse.ToInstruction(missing)
+			};
+			if (replaceFirst)
+				code.AddRange(new[] { IL.Op(OpCodes.Pop), IL.Ldc(0) });
+			code.AddRange(new[] { IL.Ldc(4), IL.Ldarg(method, 0), IL.Op(OpCodes.Div),
+				OpCodes.Br.ToInstruction(join), missing, join, OpCodes.Brfalse.ToInstruction(no),
+				IL.Ldloc(local), IL.Op(OpCodes.Ret), no, IL.Op(OpCodes.Ret) });
+			IL.SetBody(method, code.ToArray());
+			var graph = new Blocks(method);
+			var cleaner = new BlocksCflowDeobfuscator();
+			cleaner.Initialize(graph);
+			cleaner.Deobfuscate();
+			graph.RepartitionBlocks();
+			Assert.AreEqual(replaceFirst ? 0 : 1, graph.Locals.Count(l => l.Type.ElementType == ElementType.Boolean));
+			var run = RunGraph(method, graph);
+			Assert.AreEqual(-1, run(0));
+			Assert.AreEqual(-1, run(1));
+			Assert.AreEqual(replaceFirst ? -1 : 2, run(2));
+		}
+
+		[TestMethod]
 		[DataRow(null, 0)]
 		[DataRow("", 1)]
 		[DataRow("value", 0)]

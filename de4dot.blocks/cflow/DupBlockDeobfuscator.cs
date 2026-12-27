@@ -34,14 +34,19 @@ namespace de4dot.blocks.cflow {
 
 			// Preserve the shared test in a ?? expression. Duplicating it into
 			// the null path separates the fallback from the value it replaces.
-			var nullPath = block.LastInstr.OpCode.Code switch {
+			var falsePath = block.LastInstr.OpCode.Code switch {
 				Code.Brtrue or Code.Brtrue_S => block.FallThrough,
 				Code.Brfalse or Code.Brfalse_S when block.Targets?.Count == 1 => block.Targets[0],
 				_ => null
 			};
-			if (nullPath?.FirstInstr.OpCode.Code == Code.Pop && block.Sources.Count > 1 &&
+			if (falsePath?.FirstInstr.OpCode.Code == Code.Pop && block.Sources.Count > 1 &&
 				block.Sources.Exists(source => source.LastInstr.OpCode.Code == Code.Ldnull))
 				return false;
+
+			// A short-circuit comparison feeds a second test while its first
+			// result stays live below the second value. Give it a named slot.
+			if (falsePath != null && TryStoreComparison(block, falsePath))
+				return true;
 
 			bool modified = false;
 			foreach (var source in new List<Block>(block.Sources)) {
@@ -54,6 +59,39 @@ namespace de4dot.blocks.cflow {
 				modified = true;
 			}
 			return modified;
+		}
+
+		bool TryStoreComparison(Block test, Block zero) {
+			if (test.Sources.Count != 2 || !test.Sources.TrueForAll(s => s.IsFallThrough() &&
+				(s.LastInstr.OpCode.Code == Code.Ceq || s.LastInstr.IsLdcI4() && s.LastInstr.GetLdcI4Value() == 0)) ||
+				!test.Sources.Exists(s => s.LastInstr.OpCode.Code == Code.Ceq) ||
+				!zero.IsFallThrough() || zero.Instructions.Count != 1 || !zero.FirstInstr.IsLdcI4() ||
+				zero.FirstInstr.GetLdcI4Value() != 0 || !zero.IsOnlySource(test))
+				return false;
+			var other = test.LastInstr.IsBrtrue() ? test.Targets![0] : test.FallThrough;
+			var join = zero.FallThrough!;
+			if (other == null || !other.IsOnlySource(test) || !other.IsFallThrough() || other.FallThrough != join ||
+				join.Sources.Count != 2 || !join.FirstInstr.IsStloc() || join.Instructions.Count != 2 ||
+				(!join.LastInstr.IsBrtrue() && !join.LastInstr.IsBrfalse()) ||
+				zero.Parent != test.Parent || other.Parent != test.Parent || join.Parent != test.Parent ||
+				blocks!.Locals.Count >= ushort.MaxValue)
+				return false;
+			// The second expression must not read or replace the saved stack slot.
+			int depth = 0;
+			foreach (var instr in other.Instructions) {
+				instr.Instruction.CalculateStackUsage(out int pushes, out int pops);
+				if (pops < 0 || pops > depth)
+					return false;
+				depth += pushes - pops;
+			}
+			if (depth != 1 || blocks.Method.Module == null)
+				return false;
+			var flag = new Local(blocks.Method.Module.CorLibTypes.Boolean);
+			blocks.Locals.Add(flag);
+			test.Replace(0, 1, OpCodes.Stloc.ToInstruction(flag));
+			test.Insert(1, OpCodes.Ldloc.ToInstruction(flag));
+			join.Insert(1, OpCodes.Ldloc.ToInstruction(flag));
+			return true;
 		}
 	}
 }
