@@ -57,11 +57,18 @@ namespace de4dot.blocks.cflow {
 			return FromSingle((float)Value);
 		}
 
+		// Some runtimes keep floating-point intermediates wider than float.
+		// Only replace an operation when narrowing leaves the result unchanged.
+		static Real8Value ExactSingle(double value) {
+			float single = (float)value;
+			return single == value ? FromSingle(single) : CreateUnknown();
+		}
+
 		public static Real8Value Add(Real8Value a, Real8Value b) {
 			if (!a.IsValid || !b.IsValid)
 				return CreateUnknown();
 			if (a.IsSingle && b.IsSingle)
-				return FromSingle((float)a.Value + (float)b.Value);
+				return ExactSingle(a.Value + b.Value);
 			return new Real8Value(a.Value + b.Value);
 		}
 
@@ -69,7 +76,7 @@ namespace de4dot.blocks.cflow {
 			if (!a.IsValid || !b.IsValid)
 				return CreateUnknown();
 			if (a.IsSingle && b.IsSingle)
-				return FromSingle((float)a.Value - (float)b.Value);
+				return ExactSingle(a.Value - b.Value);
 			return new Real8Value(a.Value - b.Value);
 		}
 
@@ -77,7 +84,7 @@ namespace de4dot.blocks.cflow {
 			if (!a.IsValid || !b.IsValid)
 				return CreateUnknown();
 			if (a.IsSingle && b.IsSingle)
-				return FromSingle((float)a.Value * (float)b.Value);
+				return ExactSingle(a.Value * b.Value);
 			return new Real8Value(a.Value * b.Value);
 		}
 
@@ -85,7 +92,7 @@ namespace de4dot.blocks.cflow {
 			if (!a.IsValid || !b.IsValid)
 				return CreateUnknown();
 			if (a.IsSingle && b.IsSingle)
-				return FromSingle((float)a.Value / (float)b.Value);
+				return ExactSingle(a.Value / b.Value);
 			return new Real8Value(a.Value / b.Value);
 		}
 
@@ -93,7 +100,7 @@ namespace de4dot.blocks.cflow {
 			if (!a.IsValid || !b.IsValid)
 				return CreateUnknown();
 			if (a.IsSingle && b.IsSingle)
-				return FromSingle((float)a.Value % (float)b.Value);
+				return ExactSingle(a.Value % b.Value);
 			return new Real8Value(a.Value % b.Value);
 		}
 
