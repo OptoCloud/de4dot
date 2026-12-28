@@ -55,22 +55,6 @@ class EdgeResolver {
 
 	public int FailedCount { get; private set; }
 
-	/// <summary>
-	///     Edges that were applied but not derived — phase 3 had no owning case to check a seed
-	///     against, so it took the first one whose arithmetic landed inside the case range.
-	/// </summary>
-	/// <remarks>
-	///     Counted apart from <see cref="ResolvedCount"/> because folding them together is how a
-	///     machine that cannot terminate got reported as `0 failed`: with a guess counted as a
-	///     derivation, the resolver's own bookkeeping could never contradict it, and the defect was
-	///     visible only to an external trace.
-	///
-	///     These edges are still applied. Withholding them was measured and collapses resolution
-	///     across the corpus — the guess carries most methods, so it has to be made sound rather than
-	///     removed. Until it is, this is the number that says how much of a result rests on it.
-	/// </remarks>
-	public int GuessedCount { get; private set; }
-
 	readonly bool _trace;
 
 	public EdgeResolver(DispatchNode dispatch, Blocks blocks) {
@@ -317,49 +301,33 @@ class EdgeResolver {
 							if (_trace)
 								Trace($"phase3: pred={XorSwitchTrace.Id(pred)} ownedByCase={(hasCaseIdx ? ci.ToString() : "<ambiguous/none>")} trying {allSeeds.Count} seed(s) in enumeration order [{string.Join(", ", allSeeds)}]");
 
-							// With no owning case, "the first seed that resolves" is only a GUESS when the
-							// candidates disagree. If every seed that resolves at all picks the same
-							// case, the answer is determined regardless of which one is taken, and
-							// calling that a guess understates what is actually known.
-							//
-							// This only classifies -- the edge taken is unchanged, so output is
-							// identical. Measuring the split is the prerequisite for declining the
-							// ambiguous ones, which is a far smaller subset than declining every
-							// unattributed predecessor, and that wholesale version is already known
-							// to collapse resolution corpus-wide.
-							bool determined = false;
 							if (!hasCaseIdx) {
-								int agreed = -1;
-								determined = true;
-								foreach (var probe in allSeeds) {
-									var probed = TryResolveEdge(pred, probe);
-									if (probed is null)
-										continue;
-									if (agreed == -1)
-										agreed = probed.Value.CaseIndex;
-									else if (agreed != probed.Value.CaseIndex) {
-										determined = false;
-										break;
-									}
+								// A seed that merely lands in range is no evidence, not even when
+								// every known seed picks the same case: the real one may be missing.
+								if (TryResolveFromEntryStates(pred) is not { } derived)
+									continue;
+								TraceEdge("phase3", pred, null, "every state the predecessor is entered with", derived);
+								edges.Add(derived);
+								resolved.Add(pred);
+								ResolvedCount++;
+								phase3Progress = true;
+
+								if (derived.TargetIncomingStateVar.HasValue) {
+									caseStateVar[derived.CaseIndex] = derived.TargetIncomingStateVar.Value;
+									allSeeds.Add(derived.TargetIncomingStateVar.Value);
 								}
-								if (agreed == -1)
-									determined = false;
+								continue;
 							}
 
 							foreach (var trySeed in allSeeds) {
-								if (hasCaseIdx && !VerifySeedRoutesToCase(trySeed, ci))
+								if (!VerifySeedRoutesToCase(trySeed, ci))
 									continue;
 								var edge = TryResolveEdge(pred, trySeed);
 								if (edge is not null) {
-									TraceEdge("phase3", pred, trySeed, hasCaseIdx
-										? $"allSeeds, first that routes to owning case {ci}"
-										: "allSeeds, FIRST THAT RESOLVES AT ALL (pred has no owning case)", edge.Value);
+									TraceEdge("phase3", pred, trySeed, $"allSeeds, first that routes to owning case {ci}", edge.Value);
 									edges.Add(edge.Value);
 									resolved.Add(pred);
-									if (hasCaseIdx || determined)
-										ResolvedCount++;
-									else
-										GuessedCount++;
+									ResolvedCount++;
 									phase3Progress = true;
 
 									if (edge.Value.TargetIncomingStateVar.HasValue) {
@@ -537,6 +505,30 @@ class EdgeResolver {
 
 		return edges;
 	}
+
+	/// <summary>
+	///     Resolves a predecessor from the states it is really entered with, when they are all known
+	///     and all select the same case.
+	/// </summary>
+	ResolvedEdge? TryResolveFromEntryStates(Block predecessor) {
+		_stateValues ??= new StateValueTracer(_blocks, _dispatch.StateVar);
+		var states = _stateValues.GetEntryStates(predecessor);
+		if (states is null)
+			return null;
+
+		ResolvedEdge? result = null;
+		foreach (int state in states) {
+			var edge = TryResolveEdge(predecessor, state, seedIsAtPredecessorEntry: true);
+			if (edge is null || result is not null && result.Value.CaseIndex != edge.Value.CaseIndex)
+				return null;
+			if (result is not null && result.Value.TargetIncomingStateVar != edge.Value.TargetIncomingStateVar)
+				edge = edge.Value with { TargetIncomingStateVar = null };
+			result = edge;
+		}
+		return result;
+	}
+
+	StateValueTracer _stateValues;
 
 	bool IsUnconditionalPredecessor(Block block) {
 		var lastInstr = block.LastInstr;

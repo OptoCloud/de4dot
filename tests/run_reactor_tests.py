@@ -437,6 +437,11 @@ EXPECTATIONS = [
     # the historic corruption; refusing it was slice 1's correct-but-limited behaviour.
     Expectation("shared_payload", resolved=True, switch_gone=True, calls=["A", "A", "B"]),
 
+    # AFTER_FIRST reads a state set two dispatches earlier. Another known state also lands in range
+    # there, but selects the exit, so taking the first one that fits deletes the loop.
+    Expectation("state_through_outer", switch_gone=True, calls=["A", "B"], body_lacks=["rem.un"],
+                body_pattern=r"(IL_\w+):\s+call\s+void Marker::B\(\)(?s:.*)\badd\b(?s:.*)\bbr(?:\.s)?\s+\1\b"),
+
     # The dispatch value comes out of a call, so nothing about it is knowable. Must refuse.
     Expectation("call_dependent", outcome="Undetermined", resolved=False),
 

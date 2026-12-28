@@ -1254,74 +1254,23 @@ keeps the first that resolves to *any* valid case index. That is a guess dressed
 "resolves" only means the arithmetic lands in range — and all three guesses landed on case 6. The
 predecessor that should reach case 1 is among the unattributed, so it was guessed elsewhere instead.
 
-**Making the fallback decline was tried, measured and reverted.** It works, and the cost is
-unacceptable. Refusing every predecessor with no owning case removes the guessed edges, so S1 stops
-producing a bad candidate entirely and **rejections go `1/0/0` → `0/0/0`** — nothing needs containment
-any more, and gates stay green. But it takes most of dispatch resolution with it:
+**Fixed by deriving the state.** Declining the guess had been tried twice, on all 61 guessed edges and
+on the 16 whose seeds disagreed. Both times `goto` rose from 129 to over 1500, because resolved edges
+feed the seed set later predecessors resolve from. It had to be replaced, not withdrawn.
 
-| | before | after |
-|---|---|---|
-| goto statements | 129 | 1772 |
-| opaque-predicate dispatch sites | 1 | 226 |
-| undecidable machines | 4 | 22 |
-| total lines | 65551 | 73491 |
+`StateValueTracer` follows the method forward from its entry and records every state a block can be
+entered with. It tracks the state variable, the evaluation stack and the locals that are only assigned
+constants. The last two carry an outer dispatch's index, so the walk goes through one dispatch into
+another, which case attribution cannot. Undecided branches follow every arm. A predecessor with no
+owning case resolves only when all its states are known and pick the same case.
 
-A 13× rise in `goto` is this section's own documented failure mode — a corpus-wide collapse of
-resolution — and the reverted work is the result: the guess is load-bearing for most methods, not an
-edge case, so it cannot simply be withdrawn. A fix has to make the fallback *sound* (derive the seed,
-or verify the resulting edge against something) rather than remove it. Anything that only declines
-will land here again.
+By then two edges were still counted as guesses, one of them wrong: it sent a loop's first test to the
+exit and deleted the body. A second wrong edge had been counted as *determined*, because every known
+seed picked the same case; the real state was not among them. It turned an `if` into a loop. Agreement
+between seeds is not evidence, so that rule is gone too.
 
-**`0 failed` is fixed, and it was a bookkeeping fault rather than a behavioural one.** The two things
-were conflated in the reverted attempt: *not producing* the guessed edge collapses resolution, but
-*producing it without counting it as derived* changes no output at all. Phase 3's fallback now
-increments a separate `GuessedCount`, and the per-method line reads
-
-    XOR-switch [M]: 1 dispatches, 5 edges resolved, 1 guessed, 0 failed, 6 applied, 0 dead cases
-
-where it used to claim `6 edges resolved, 0 failed` for a machine that cannot terminate. The resolver
-can now contradict itself, which it could not while a guess counted as a derivation — and that is why
-the defect was previously visible only to an external trace.
-
-Then the count itself turned out to overstate the problem. "First seed that resolves" is only a guess
-when the candidates **disagree**; if every seed that resolves at all picks the same case, the answer is
-determined and which one was taken does not matter. Separating those two — again classification only,
-output identical — moves **S1 from 61 guessed edges to 16**. Forty-five were never guesses.
-
-Declining only those 16 was then run, and **it fails too** — nearly as badly as declining all 61:
-
-| | baseline | decline 16 | decline all 61 |
-|---|---|---|---|
-| goto | 129 | 1569 | 1772 |
-| opaque-predicate dispatch sites | 1 | 42 | 226 |
-| undecidable machines | 4 | 19 | 22 |
-
-Withdrawing 16 edges costs almost what withdrawing 61 does, and the reason is the mechanism rather
-than the count: **resolved edges feed `allSeeds`**, so each withdrawal starves the seed set that later
-predecessors are resolved from, and the loss cascades. Phase 3 is not a fallback applied to a fixed
-set of candidates; it is a fixpoint that grows its own inputs.
-
-That closes off the whole family. **No withdrawal strategy works**, however precisely targeted —
-declining is a cascade, not a subtraction. A sound fallback has to *derive* the seed for an
-unattributed predecessor, or verify a candidate edge against something outside the seed set, so that
-the answer is produced rather than removed. Both remaining verdicts on this were reached by measuring,
-and the guessed/determined split is what made the second one cheap to test.
-
-It also gives the shape of a correct fix: whatever replaces the guess must keep contributing to
-`allSeeds`, or it will collapse resolution no matter how sound it is in isolation.
-
-It also sizes the problem honestly: **S1 applies 16 edges whose case is not determined by anything**. That is the measurement to beat, and
-it confirms from the other direction why withdrawing the guess is not available. Gates, export and the
-snapshot are untouched, because nothing about the output changed.
-
-Original reasoning, still valid: The resolver reports complete success on a machine that cannot
-terminate. A fallback that cannot distinguish a derived edge from a plausible one should not be
-counted as resolved, and while it is, no internal signal will ever show this. That also explains why
-the defect needed an external tracer to find at all.
-
-So: **wrong incoming-state provenance, producing an omitted edge.** Not later replacement. The fix
-belongs with phase 3's fallback, and §5's warning still applies — this is the attribution/seed
-machinery where a previous rewrite collapsed resolution corpus-wide.
+Compared with the tracer, all ~18,400 resolved edges in the corpus whose states it knows are right; about
+860 have a state it cannot know. Fixture: `state_through_outer`.
 
 Still open, and not blocking the landing:
 each needs comparing against the original IL and classifying as faithful-but-more-verbose, already
