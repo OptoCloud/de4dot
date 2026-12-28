@@ -842,6 +842,7 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 				Logger.v("Converted {0} fake-instance proxy stub(s) to static", count);
 				foreach (var method in fixer.FixedMethods)
 					Logger.v("  {0}", Utils.RemoveNewlines(method));
+				AddMethodsToBeRemoved(fixer.UnreferencedMethods, "Fake-instance proxy stub");
 			}
 		}
 

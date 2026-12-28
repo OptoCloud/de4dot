@@ -46,17 +46,25 @@ namespace de4dot.code.deobfuscators {
 	//     N+1 static args), and callers reference the MethodDef, so the call is re-emitted against
 	//     the new signature automatically.
 	//
+	// A stub whose target any caller could name is then pointless, so its callers are pointed at the
+	// target instead and the stub is offered for removal. The stack at the call site is already what
+	// the target expects, for the same reason as above.
+	//
 	// Only provably-invalid methods are touched: the guard requires that the declaring type is NOT
 	// assignable to the target's declaring type, so a legitimate stub (e.g. a subclass forwarding to
 	// a base-class method) is left completely alone.
 	public class FakeInstanceStubFixer {
 		readonly ModuleDefMD module;
 		readonly List<MethodDef> fixedMethods = new List<MethodDef>();
+		readonly List<MethodDef> unreferencedMethods = new List<MethodDef>();
 		readonly HashSet<MethodDef> delegateTargets = new HashSet<MethodDef>();
 
 		public FakeInstanceStubFixer(ModuleDefMD module) => this.module = module;
 
 		public IList<MethodDef> FixedMethods => fixedMethods;
+
+		/// <summary>Fixed stubs that nothing refers to once their callers were redirected.</summary>
+		public IList<MethodDef> UnreferencedMethods => unreferencedMethods;
 
 		public int Fix() {
 			FindDelegateTargets();
@@ -66,7 +74,55 @@ namespace de4dot.code.deobfuscators {
 						fixedMethods.Add(method);
 				}
 			}
+			if (fixedMethods.Count > 0)
+				RedirectCallers();
 			return fixedMethods.Count;
+		}
+
+		void RedirectCallers() {
+			var targetCalls = new Dictionary<MethodDef, Instruction>();
+			foreach (var stub in fixedMethods) {
+				// ldarg.0 .. ldarg.N; call target; ret
+				var call = stub.Body.Instructions[stub.Body.Instructions.Count - 2];
+				if (IsPublic((call.Operand as IMethodDefOrRef)?.ResolveMethodDef()))
+					targetCalls[stub] = call;
+			}
+
+			var referenced = new HashSet<MethodDef>();
+			foreach (var type in module.GetTypes()) {
+				foreach (var method in type.Methods) {
+					if (method.Body == null)
+						continue;
+					foreach (var instr in method.Body.Instructions) {
+						if (!(instr.Operand is IMethodDefOrRef operand) || !(operand.ResolveMethodDef() is MethodDef callee))
+							continue;
+						if ((instr.OpCode.Code == Code.Call || instr.OpCode.Code == Code.Callvirt) &&
+							targetCalls.TryGetValue(callee, out var targetCall)) {
+							instr.OpCode = targetCall.OpCode;
+							instr.Operand = targetCall.Operand;
+						}
+						else
+							referenced.Add(callee);
+					}
+				}
+			}
+
+			foreach (var stub in targetCalls.Keys) {
+				if (!referenced.Contains(stub))
+					unreferencedMethods.Add(stub);
+			}
+		}
+
+		// Whatever the stub's own type may access, a caller may not. Only a target that is public all
+		// the way out is certain to be accessible from every call site.
+		static bool IsPublic(MethodDef method) {
+			if (method == null || !method.IsPublic)
+				return false;
+			for (var type = method.DeclaringType; type != null; type = type.DeclaringType) {
+				if (!type.IsPublic && !type.IsNestedPublic)
+					return false;
+			}
+			return true;
 		}
 
 		/// <summary>

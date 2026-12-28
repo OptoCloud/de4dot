@@ -125,6 +125,9 @@ Fix: `de4dot.code/deobfuscators/FakeInstanceStubFixer.cs`, run from Reactor v4 `
 parameter typed to the target's declaring type. This needs **zero IL edits**: static `arg0` occupies
 the old `this` slot so `ldarg` indices already line up, and call sites push identical values
 (receiver + N args == N+1 static args) against the MethodDef, so the call re-emits automatically.
+Callers of a fixed stub are then sent straight to its target when that target is public, and the stub is
+dropped. The guard has to resolve the declaring type's base chain, so it only acts on types whose
+assemblies de4dot can find: pass `--asm-path` for the references or such stubs stay invalid.
 Guarded to only rewrite methods *already provably invalid* — it requires the declaring type to be
 non-assignable to the target's declaring type, so legitimate forwarding (a subclass calling a base
 method) is untouched; ctors, virtuals and generics are excluded. Verified:

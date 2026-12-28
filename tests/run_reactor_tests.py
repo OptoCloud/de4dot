@@ -2,7 +2,7 @@
 """
 Run the .NET Reactor IL fixtures: assemble -> de4dot -> check what a pass decided.
 
-Covers four passes, because they share every expensive part -- locating ilasm, forcing the Reactor
+Covers five passes, because they share every expensive part -- locating ilasm, forcing the Reactor
 deobfuscator, reading the decision back:
 
   * `RelationalDispatchResolver` -- which dispatch shapes it collapses and which it refuses.
@@ -12,6 +12,7 @@ deobfuscator, reading the decision back:
   * `DotNetReactorCflowDeobfuscator` -- whether it folds a call-based opaque predicate, and more
                                     importantly which ones it refuses. A wrong fold deletes a live
                                     arm and still verifies, so nothing else in the tree catches it.
+  * `FakeInstanceStubFixer`      -- whether callers of a mistyped forwarding stub reach its target.
   * `GenericConstantDecrypter`   -- whether it recognises a decrypter declared with either 32-bit
                                     parameter type, and gets the constants back out.
 
@@ -598,6 +599,16 @@ EXPECTATIONS = [
                                                   hidden=True, visibility="assembly"),
                 log_contains=["could not read the"],
                 il_contains=["Consts::f7", "Consts::f11"]),
+
+    # A stub declared as an instance method of a class its `this` never is. The call must end up on
+    # the target it forwards to, and the stub must go. One whose target is not public stays, as an
+    # honest static method, because its callers may not be allowed to name the target.
+    Expectation("fake_instance_stub",
+                log_contains=["Converted 2 fake-instance proxy stub(s) to static"],
+                body_pattern=r"System\.Type::GetMethod\(",
+                body_lacks=["Holder::Fake"],
+                il_contains=["Holder::KeptStub"],
+                il_lacks=["Holder::FakeGetMethod"]),
 
     # --- GenericConstantDecrypter: the 32-bit argument may be declared either way ----------------
     # The transform cannot observe the signedness, so both must decrypt. Accepting uint32 in the
