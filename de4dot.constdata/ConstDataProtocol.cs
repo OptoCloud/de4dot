@@ -27,7 +27,10 @@ namespace de4dot.constdata {
 	///     solved. Everything is length-prefixed little-endian, and the parent validates every length
 	///     against a cap it chose before reading a single payload byte.
 	///
-	///     Request  (parent -> child stdin):  MAGIC, i32 pathLen, UTF8 path, i32 fieldToken, i32 maxResult
+	///     Request  (parent -> child stdin):  MAGIC, i32 pathLen, UTF8 path, u8 kind, i32 tokenCount,
+	///                                        tokenCount * i32 fieldToken, i32 maxResult
+	///       kind 0: one byte[] field; the result is its contents
+	///       kind 1: static int32 fields; the result is their values, 4 bytes each, in request order
 	///     Response (child -> parent stdout): MAGIC, u8 status, then
 	///                                          status 0: i32 len, len bytes
 	///                                          status 1: i32 len, UTF8 message
@@ -37,7 +40,10 @@ namespace de4dot.constdata {
 	/// </summary>
 	public static class ConstDataProtocol {
 		/// <summary>Guards against a worker/host version mismatch and against stray stdout noise.</summary>
-		public const uint Magic = 0x31525844; // "DXR1"
+		public const uint Magic = 0x32525844; // "DXR2"
+
+		public const byte KindByteArray = 0;
+		public const byte KindInt32Fields = 1;
 
 		public const byte StatusOk = 0;
 		public const byte StatusError = 1;
@@ -48,6 +54,9 @@ namespace de4dot.constdata {
 		///     arrays measure in tens of kilobytes; 64 MiB is far above anything legitimate.
 		/// </summary>
 		public const int MaxResultSizeLimit = 64 * 1024 * 1024;
+
+		/// <summary>Most fields one request may name. Producers emit on the order of a hundred.</summary>
+		public const int MaxFieldTokens = 64 * 1024;
 
 		/// <summary>Longest path the worker will accept, to bound the first allocation it makes.</summary>
 		public const int MaxPathBytes = 32 * 1024;

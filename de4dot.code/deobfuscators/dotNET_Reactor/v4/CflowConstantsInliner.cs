@@ -27,15 +27,93 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 
 		ModuleDefMD module;
 		ISimpleDeobfuscator simpleDeobfuscator;
+		Func<byte[]> readFileData;
 		MethodDef initializer;
 		// Shape-matching candidates that could not be shown to run. Kept only to explain a refusal.
 		List<MethodDef> rejected = new List<MethodDef>();
 		Dictionary<FieldDef, int> dictionary = new Dictionary<FieldDef, int>();
 
-		public CflowConstantsInliner(ModuleDefMD module, ISimpleDeobfuscator simpleDeobfuscator) {
+		public CflowConstantsInliner(ModuleDefMD module, ISimpleDeobfuscator simpleDeobfuscator,
+				Func<byte[]> readFileData) {
 			this.module = module;
 			this.simpleDeobfuscator = simpleDeobfuscator;
+			this.readFileData = readFileData;
 			Find();
+			if (Type == null && !Disabled)
+				FindVirtualized();
+		}
+
+		/// <summary>
+		/// Handles an initialiser whose body was virtualized, leaving a stub that calls the VM and no
+		/// store to harvest. The worker runs the type's .cctor and reads the fields back instead.
+		/// </summary>
+		/// <remarks>
+		/// The premise is the same as for harvested stores -- the .cctor precedes every read -- but
+		/// "nothing changes them afterwards" now has to be checked, since the values are a snapshot.
+		/// So a type qualifies only if no instruction in the module stores to one of the fields or
+		/// takes its address, and no other assembly could. A second virtualized writer would be
+		/// invisible to this, as it is to any static check.
+		///
+		/// Fields left at 0 throughout mean the initialiser did nothing under the worker, which is a
+		/// failed extraction and not a set of constants. There is no in-process fallback: leaving the
+		/// fields alone costs readability only.
+		/// </remarks>
+		void FindVirtualized() {
+			HashSet<FieldDef> written = null;
+			foreach (var type in module.GetTypes()) {
+				if (!type.IsSealed || type.Fields.Count < 100 || type.HasGenericParameters)
+					continue;
+				var cctor = type.FindStaticConstructor();
+				if (cctor == null || !cctor.HasBody)
+					continue;
+				var fields = new List<FieldDef>();
+				foreach (var field in type.Fields) {
+					if (field.IsStatic && !field.IsLiteral && (field.IsPrivate || field.IsAssembly) &&
+						field.FieldType.GetElementType() == ElementType.I4)
+						fields.Add(field);
+				}
+				if (fields.Count < 100)
+					continue;
+				written ??= FindWrittenFields();
+				if (fields.Exists(written.Contains))
+					continue;
+
+				var values = ConstantDataWorker.TryReadInt32Fields(readFileData(),
+					fields.ConvertAll(f => f.MDToken.ToInt32()).ToArray());
+				if (values == null || Array.TrueForAll(values, v => v == 0)) {
+					Logger.w("Cflow constants: could not read the {0} constant(s) of {1}, leaving them alone",
+						fields.Count, Utils.RemoveNewlines(type));
+					continue;
+				}
+				for (int i = 0; i < values.Length; i++)
+					dictionary[fields[i]] = values[i];
+				Type = type;
+				initializer = cctor;
+				return;
+			}
+		}
+
+		/// <summary>Fields an instruction stores to, or hands out a pointer or handle to.</summary>
+		HashSet<FieldDef> FindWrittenFields() {
+			var written = new HashSet<FieldDef>();
+			foreach (var type in module.GetTypes()) {
+				foreach (var method in type.Methods) {
+					if (!method.HasBody)
+						continue;
+					foreach (var instr in method.Body.Instructions) {
+						switch (instr.OpCode.Code) {
+						case Code.Stsfld:
+						case Code.Ldsflda:
+						case Code.Ldtoken:
+							if (instr.Operand is IField operand && operand.IsField &&
+								operand.ResolveFieldDef() is FieldDef field)
+								written.Add(field);
+							break;
+						}
+					}
+				}
+			}
+			return written;
 		}
 
 		// Discovery runs before the guard constants are available. A speculative
@@ -144,7 +222,7 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 				return;
 			}
 
-			// No premise check here: Find() only selects a candidate whose .cctor calls it, so
+			// No premise check here: a candidate is only selected when its .cctor supplies the values, so
 			// reaching this point already means the stores precede every read being rewritten. A
 			// second check would be a second copy of that rule, free to disagree with the first.
 			int inlined = 0;
@@ -170,7 +248,7 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 				}
 			}
 
-			Logger.v("Cflow constants: {0} constant(s) from {1}, inlined at {2} site(s) (called by its declaring type's .cctor)",
+			Logger.v("Cflow constants: {0} constant(s) from {1}, inlined at {2} site(s) (run by its declaring type's .cctor)",
 				dictionary.Count, Utils.RemoveNewlines(initializer), inlined);
 		}
 

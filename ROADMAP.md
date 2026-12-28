@@ -276,6 +276,12 @@ until arrays turned up encrypted in S3, and its first run read one `int32` too m
 stored length covers the element count as well as the elements.
 → **Lesson: a pass nothing calls is not "validated", however long it has been there.**
 
+**Control-flow constants behind a virtualized initialiser.** `CflowConstantsInliner` harvests
+`ldc; stsfld` pairs, and a virtualized initialiser has none, only a call into the VM. It then asks the
+constant-data worker (§8) to run the type's `.cctor` and read the fields back. The values are a
+snapshot, so the fields must have no visible store, address-of or handle, and no visibility outside the
+assembly. All zeros counts as a failed extraction.
+
 ### The pattern underneath all of them
 
 > **A rewrite that is locally correct but globally wrong, producing output that passes every

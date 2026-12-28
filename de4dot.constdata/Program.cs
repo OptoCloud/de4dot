@@ -20,10 +20,12 @@
 using System;
 using System.IO;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace de4dot.constdata {
 	/// <summary>
-	///     One-shot worker that extracts .NET Reactor's constant/string data array.
+	///     One-shot worker that extracts .NET Reactor's constant/string data array, or the integer
+	///     constants a static constructor leaves in a type's fields.
 	///
 	///     Why this is a separate process at all
 	///     -------------------------------------
@@ -58,7 +60,9 @@ namespace de4dot.constdata {
 			try {
 				var stdin = Console.OpenStandardInput();
 				var request = ReadRequest(stdin);
-				byte[] data = Extract(request.path, request.fieldToken, request.maxResult);
+				byte[] data = request.kind == ConstDataProtocol.KindInt32Fields
+					? ExtractInt32Fields(request.path, request.fieldTokens, request.maxResult)
+					: Extract(request.path, request.fieldTokens[0], request.maxResult);
 				WriteOk(stdout, data);
 				return 0;
 			}
@@ -79,7 +83,7 @@ namespace de4dot.constdata {
 			public ProtocolException(string message) : base(message) { }
 		}
 
-		static (string path, int fieldToken, int maxResult) ReadRequest(Stream stdin) {
+		static (string path, byte kind, int[] fieldTokens, int maxResult) ReadRequest(Stream stdin) {
 			if (ReadUInt32(stdin) != ConstDataProtocol.Magic)
 				throw new ProtocolException("bad request magic");
 
@@ -88,21 +92,33 @@ namespace de4dot.constdata {
 				throw new ProtocolException($"path length {pathLen} out of range");
 			string path = System.Text.Encoding.UTF8.GetString(ReadExactly(stdin, pathLen));
 
-			int fieldToken = ReadInt32(stdin);
+			byte kind = ReadExactly(stdin, 1)[0];
+			if (kind != ConstDataProtocol.KindByteArray && kind != ConstDataProtocol.KindInt32Fields)
+				throw new ProtocolException($"unknown request kind {kind}");
+
+			int count = ReadInt32(stdin);
+			if (count <= 0 || count > ConstDataProtocol.MaxFieldTokens ||
+					(kind == ConstDataProtocol.KindByteArray && count != 1))
+				throw new ProtocolException($"field token count {count} out of range");
+
 			// Validated here, with the other request fields, rather than being handed straight to
 			// ResolveField under a catch-all. A structurally impossible token is a PROTOCOL failure,
 			// which fails closed; the parent only ever sends a real FieldDef token, so this fires on a
 			// parent bug and never on target behaviour. The scan fallback for a well-formed token that
 			// does not resolve in the loaded module is deliberately untouched.
-			if ((uint)fieldToken >> 24 != ConstDataProtocol.FieldTableIndex ||
-					(fieldToken & 0x00FFFFFF) == 0)
-				throw new ProtocolException($"field token 0x{fieldToken:X8} is not a FieldDef token");
+			var fieldTokens = new int[count];
+			for (int i = 0; i < count; i++) {
+				int fieldToken = fieldTokens[i] = ReadInt32(stdin);
+				if ((uint)fieldToken >> 24 != ConstDataProtocol.FieldTableIndex ||
+						(fieldToken & 0x00FFFFFF) == 0)
+					throw new ProtocolException($"field token 0x{fieldToken:X8} is not a FieldDef token");
+			}
 
 			int maxResult = ReadInt32(stdin);
 			if (maxResult <= 0 || maxResult > ConstDataProtocol.MaxResultSizeLimit)
 				throw new ProtocolException($"max result {maxResult} out of range");
 
-			return (path, fieldToken, maxResult);
+			return (path, kind, fieldTokens, maxResult);
 		}
 
 		/// <summary>
@@ -144,6 +160,27 @@ namespace de4dot.constdata {
 			}
 
 			throw new InvalidOperationException("no non-empty static byte[] field found");
+		}
+
+		/// <summary>
+		///     Reads static int32 fields once their type's initialiser has run. There is no fallback
+		///     here: a field that cannot be read, or is not what the parent thinks it is, fails the
+		///     whole request, because a default 0 in place of a value would be a wrong constant.
+		/// </summary>
+		static byte[] ExtractInt32Fields(string path, int[] fieldTokens, int maxResult) {
+			if ((long)fieldTokens.Length * 4 > maxResult)
+				throw new InvalidOperationException($"{fieldTokens.Length} fields exceed the {maxResult} byte cap");
+
+			var mod = Assembly.Load(File.ReadAllBytes(path)).GetModules()[0];
+			var result = new byte[fieldTokens.Length * 4];
+			for (int i = 0; i < fieldTokens.Length; i++) {
+				var field = mod.ResolveField(fieldTokens[i]);
+				if (!field.IsStatic || field.FieldType != typeof(int))
+					throw new InvalidOperationException($"field 0x{fieldTokens[i]:X8} is not a static int32");
+				RuntimeHelpers.RunClassConstructor(field.DeclaringType.TypeHandle);
+				BitConverter.GetBytes((int)field.GetValue(null)).CopyTo(result, i * 4);
+			}
+			return result;
 		}
 
 		// ---- framing ------------------------------------------------------------------------------

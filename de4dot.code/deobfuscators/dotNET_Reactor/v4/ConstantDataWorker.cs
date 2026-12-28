@@ -52,8 +52,10 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 		/// <summary>Result cap sent to the worker. Reactor's arrays are tens of KiB.</summary>
 		const int MaxResultSize = 16 * 1024 * 1024;
 
-		const uint Magic = 0x31525844; // "DXR1", must match ConstDataProtocol
+		const uint Magic = 0x32525844; // "DXR2", must match ConstDataProtocol
 		const byte StatusOk = 0;
+		const byte KindByteArray = 0;
+		const byte KindInt32Fields = 1;
 
 		/// <summary>Error text is for a log line, not a payload; keep it tiny.</summary>
 		const int MaxErrorSize = 4 * 1024;
@@ -82,10 +84,53 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 		}
 
 		/// <summary>
-		///     Runs the worker. Returns the extracted array, or null with <paramref name="outcome"/> set
-		///     so the caller can decide whether falling back is safe. Never throws.
+		///     Extracts the contents of one static byte[] field. Returns null with
+		///     <paramref name="outcome"/> set so the caller can decide whether falling back is safe.
+		///     Never throws.
 		/// </summary>
-		public static byte[] TryExtract(string assemblyPath, int fieldToken, out Outcome outcome) {
+		public static byte[] TryExtract(byte[] fileData, int fieldToken, out Outcome outcome) =>
+			Run(fileData, KindByteArray, new[] { fieldToken }, out outcome);
+
+		/// <summary>
+		///     Reads static int32 fields after their type's initialiser has run. Returns the values in
+		///     the order asked for, or null if any of them could not be read. Never throws.
+		/// </summary>
+		public static int[] TryReadInt32Fields(byte[] fileData, int[] fieldTokens) {
+			var data = Run(fileData, KindInt32Fields, fieldTokens, out _);
+			if (data is null || data.Length != fieldTokens.Length * 4)
+				return null;
+			var values = new int[fieldTokens.Length];
+			for (int i = 0; i < values.Length; i++)
+				values[i] = BitConverter.ToInt32(data, i * 4);
+			return values;
+		}
+
+		/// <summary>
+		///     Gives the worker a private temp copy rather than the user's original: the caller has
+		///     bytes (which may already be a decrypted image), and a throwaway copy also keeps a target
+		///     that touches its own path away from the input tree.
+		/// </summary>
+		static byte[] Run(byte[] fileData, byte kind, int[] fieldTokens, out Outcome outcome) {
+			outcome = Outcome.Unavailable;
+			string temp = null;
+			try {
+				temp = Path.Combine(Path.GetTempPath(),
+					"de4dot-constdata-" + Guid.NewGuid().ToString("N") + ".dll");
+				File.WriteAllBytes(temp, fileData);
+				return Run(temp, kind, fieldTokens, out outcome);
+			}
+			catch (Exception ex) {
+				Logger.v("Constant-data worker setup failed: {0}: {1}", ex.GetType().Name, ex.Message);
+				return null;
+			}
+			finally {
+				if (temp is not null) {
+					try { File.Delete(temp); } catch (Exception) { /* temp cleanup is best-effort */ }
+				}
+			}
+		}
+
+		static byte[] Run(string assemblyPath, byte kind, int[] fieldTokens, out Outcome outcome) {
 			outcome = Outcome.Unavailable;
 			string worker = FindWorker();
 			if (worker is null) {
@@ -133,7 +178,7 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 				};
 				process.BeginErrorReadLine();
 
-				WriteRequest(process.StandardInput.BaseStream, assemblyPath, fieldToken);
+				WriteRequest(process.StandardInput.BaseStream, assemblyPath, kind, fieldTokens);
 
 				// Read on this thread, but bound the whole exchange by the timeout below: the response is
 				// tiny and arrives before exit, so a stalled worker shows up as a read that never
@@ -348,12 +393,15 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 			}
 		}
 
-		static void WriteRequest(Stream stdin, string assemblyPath, int fieldToken) {
+		static void WriteRequest(Stream stdin, string assemblyPath, byte kind, int[] fieldTokens) {
 			var path = Encoding.UTF8.GetBytes(Path.GetFullPath(assemblyPath));
 			stdin.Write(BitConverter.GetBytes(Magic), 0, 4);
 			stdin.Write(BitConverter.GetBytes(path.Length), 0, 4);
 			stdin.Write(path, 0, path.Length);
-			stdin.Write(BitConverter.GetBytes(fieldToken), 0, 4);
+			stdin.WriteByte(kind);
+			stdin.Write(BitConverter.GetBytes(fieldTokens.Length), 0, 4);
+			foreach (int token in fieldTokens)
+				stdin.Write(BitConverter.GetBytes(token), 0, 4);
 			stdin.Write(BitConverter.GetBytes(MaxResultSize), 0, 4);
 			stdin.Flush();
 			stdin.Close();     // the worker reads exactly one request, so signal end of input

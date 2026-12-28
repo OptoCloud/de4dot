@@ -525,7 +525,8 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 			// this early.
 			DumpCosturaAssemblies();
 
-			var cflowInliner = new CflowConstantsInliner(module, DeobfuscatedFile);
+			var cflowInliner = new CflowConstantsInliner(module, DeobfuscatedFile,
+				() => fileData ?? DeobUtils.ReadModule(module));
 			cflowInliner.InlineAllConstants();
 			AddTypeToBeRemoved(cflowInliner.Type, "Cflow constants type");
 

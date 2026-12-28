@@ -174,7 +174,8 @@ def cflow_candidate_il():
                               candidate=candidate, first_value=0)
 
 
-def cflow_constants_il(types, reads, helper_for=None, candidate=None, first_value=1000) -> str:
+def cflow_constants_il(types, reads, helper_for=None, candidate=None, first_value=1000,
+                       hidden=False, visibility="public", helper_body=None) -> str:
     """
     One or more sealed types of static int32 constants, each with the method that stores them, shaped
     exactly as CflowConstantsInliner selects: sealed, >=100 fields, a static assembly-visible
@@ -187,13 +188,40 @@ def cflow_constants_il(types, reads, helper_for=None, candidate=None, first_valu
 
     `reads` are the fields Target::Run loads, as "Type::fN" -- the sites the fold would rewrite.
     `helper_for` adds a method calling that type's Init() from outside the .cctor chain, the case a
-    check counting callers would accept and this one must not.
+    check counting callers would accept and this one must not. `helper_body` replaces that call.
+
+    `hidden` makes the initialiser store through reflection, so the module contains no stsfld to
+    harvest. That stands in for a virtualized initialiser: the values exist only once it has run.
     """
     blocks = []
     for name, cctor_body in types:
-        fields = "\n".join(f"  .field public static int32 f{i}" for i in range(CONST_COUNT))
+        fields = "\n".join(f"  .field {visibility} static int32 f{i}" for i in range(CONST_COUNT))
         stores = "\n".join(f"    ldc.i4 {first_value + i}\n    stsfld int32 {name}::f{i}"
                             for i in range(CONST_COUNT))
+        if hidden:
+            stores = f"""\
+    ldc.i4.0
+    stloc.0
+  NEXT:
+    ldtoken {name}
+    call class [mscorlib]System.Type [mscorlib]System.Type::GetTypeFromHandle(valuetype [mscorlib]System.RuntimeTypeHandle)
+    ldc.i4.s 56
+    callvirt instance class [mscorlib]System.Reflection.FieldInfo[] [mscorlib]System.Type::GetFields(valuetype [mscorlib]System.Reflection.BindingFlags)
+    ldloc.0
+    ldelem.ref
+    ldnull
+    ldloc.0
+    ldc.i4 {first_value}
+    add
+    box [mscorlib]System.Int32
+    callvirt instance void [mscorlib]System.Reflection.FieldInfo::SetValue(object, object)
+    ldloc.0
+    ldc.i4.1
+    add
+    dup
+    stloc.0
+    ldc.i4 {CONST_COUNT}
+    blt NEXT"""
         cctor = "" if cctor_body is None else f"""\
   .method private hidebysig specialname rtspecialname static void .cctor() cil managed
   {{
@@ -208,7 +236,8 @@ def cflow_constants_il(types, reads, helper_for=None, candidate=None, first_valu
 
   .method assembly hidebysig static void Init() cil managed
   {{
-    .maxstack 2
+    .maxstack 6
+    .locals init (int32 V_0)
 {stores}
     ret
   }}
@@ -232,11 +261,12 @@ def cflow_constants_il(types, reads, helper_for=None, candidate=None, first_valu
         return header + candidate + body
     loads = "\n".join(f"    ldsfld int32 {r}" for r in reads)
     adds = "\n".join("    add" for _ in range(len(reads) - 1))
+    helper_body = helper_body or f"    call void {helper_for}::Init()"
     helper = "" if helper_for is None else f"""
   .method public hidebysig static void Helper() cil managed
   {{
     .maxstack 8
-    call void {helper_for}::Init()
+{helper_body}
     ret
   }}
 """
@@ -531,6 +561,43 @@ EXPECTATIONS = [
                                                   helper_for="Consts"),
                 log_contains=["not folding", "Target::Helper"],
                 il_contains=["Consts", "ldsfld"]),
+
+    # The initialiser stores nothing the module shows, as when its body was virtualized. The values
+    # can still be read back after running the .cctor, and nothing visible changes them later.
+    Expectation("cflow_hidden_stores",
+                source=lambda: cflow_constants_il([("Consts", "    call void Consts::Init()")],
+                                                  reads=["Consts::f7", "Consts::f11"],
+                                                  hidden=True, visibility="assembly"),
+                log_contains=[f"Cflow constants: {CONST_COUNT} constant(s)", "inlined at 2 site(s)"],
+                # f7 + f11, folded: 1007 + 1011.
+                body_pattern=r"ldc\.i4\s+0x7e2\b",
+                body_lacks=["ldsfld"]),
+
+    # The same fields with one address taken elsewhere: a value read back once is only a snapshot, so
+    # it must not be folded.
+    Expectation("cflow_hidden_stores_address_taken",
+                source=lambda: cflow_constants_il([("Consts", "    call void Consts::Init()")],
+                                                  reads=["Consts::f7", "Consts::f11"],
+                                                  hidden=True, visibility="assembly",
+                                                  helper_for="Consts",
+                                                  helper_body="    ldsflda int32 Consts::f7\n    ldc.i4.0\n    stind.i4"),
+                log_lacks=["Cflow constants:"],
+                il_contains=["Consts::f7", "Consts::f11"]),
+
+    # Public fields could be written by another assembly.
+    Expectation("cflow_hidden_stores_public",
+                source=lambda: cflow_constants_il([("Consts", "    call void Consts::Init()")],
+                                                  reads=["Consts::f7", "Consts::f11"], hidden=True),
+                log_lacks=["Cflow constants:"],
+                il_contains=["Consts::f7", "Consts::f11"]),
+
+    # The .cctor runs but sets nothing. All zeros is a failed extraction, not 120 constants.
+    Expectation("cflow_hidden_stores_never_run",
+                source=lambda: cflow_constants_il([("Consts", "    call void Consts::Unrelated()")],
+                                                  reads=["Consts::f7", "Consts::f11"],
+                                                  hidden=True, visibility="assembly"),
+                log_contains=["could not read the"],
+                il_contains=["Consts::f7", "Consts::f11"]),
 
     # --- GenericConstantDecrypter: the 32-bit argument may be declared either way ----------------
     # The transform cannot observe the signedness, so both must decrypt. Accepting uint32 in the

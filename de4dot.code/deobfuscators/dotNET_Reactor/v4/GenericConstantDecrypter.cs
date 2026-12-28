@@ -127,15 +127,6 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 		}
 
 		/// <summary>
-		/// <summary>
-		///     Extracts via the one-shot net8.0 worker process.
-		///
-		///     The module is written to a private temp copy rather than handing the worker the user's
-		///     original: <c>Initialize</c> receives bytes (which may already be a decrypted image), and a
-		///     throwaway copy in the temp directory also keeps a target that touches its own path away
-		///     from the input tree. Returns null on any failure so the caller can fall back.
-		/// </summary>
-		/// <summary>
 		///     Obtains the data array, preferring the isolated worker.
 		///
 		///     Falling back to in-process extraction is a DOWNGRADE: it runs the target's static
@@ -147,7 +138,7 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 		///     operators who accept the risk on input they trust.
 		/// </summary>
 		byte[] ExtractDataArray(byte[] fileData) {
-			var data = TryWorkerExtract(fileData, out var outcome);
+			var data = ConstantDataWorker.TryExtract(fileData, _dataField.MDToken.ToInt32(), out var outcome);
 			if (data is not null)
 				return data;
 
@@ -167,26 +158,7 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 			return null;
 		}
 
-		byte[] TryWorkerExtract(byte[] fileData, out ConstantDataWorker.Outcome outcome) {
-			outcome = ConstantDataWorker.Outcome.Unavailable;
-			string temp = null;
-			try {
-				temp = Path.Combine(Path.GetTempPath(),
-					"de4dot-constdata-" + Guid.NewGuid().ToString("N") + ".dll");
-				File.WriteAllBytes(temp, fileData);
-				return ConstantDataWorker.TryExtract(temp, _dataField.MDToken.ToInt32(), out outcome);
-			}
-			catch (Exception ex) {
-				Logger.v("Constant-data worker setup failed: {0}: {1}", ex.GetType().Name, ex.Message);
-				return null;
-			}
-			finally {
-				if (temp is not null) {
-					try { File.Delete(temp); } catch (Exception) { /* temp cleanup is best-effort */ }
-				}
-			}
-		}
-
+		/// <summary>
 		/// <para>
 		/// <b>This is the FALLBACK path, used only when the worker cannot be found.</b> .NET 10's
 		/// loader validates nested-type metadata more
