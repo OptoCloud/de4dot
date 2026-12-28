@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 
@@ -34,7 +35,8 @@ namespace de4dot.blocks.cflow {
 				method.Body.HasExceptionHandlers)
 				return null;
 
-			var body = method.Body.Instructions;
+			// Earlier passes leave a nop where they emptied a block.
+			var body = method.Body.Instructions.Where(i => i.OpCode != OpCodes.Nop).ToList();
 			int count = method.Parameters.Count;
 			if (body.Count != count + 2 || body[count + 1].OpCode != OpCodes.Ret)
 				return null;

@@ -71,6 +71,19 @@ namespace de4dot.blocks.tests {
 		}
 
 		[TestMethod]
+		public void NopsInTheForwarderAreIgnored() {
+			var (module, wrapper, caller) = Example();
+			wrapper.Body.Instructions.Insert(0, IL.Op(OpCodes.Nop));
+			wrapper.Body.Instructions.Insert(3, IL.Op(OpCodes.Nop));
+			var pass = new ForwarderInliner(module);
+			pass.Rewrite(caller);
+			pass.RemoveUnused();
+			Assert.AreEqual("Abs", ((IMethod)caller.Body.Instructions[1].Operand).Name.String);
+			Assert.IsNull(wrapper.DeclaringType);
+			Assert.AreEqual(8, Execute(module, -8));
+		}
+
+		[TestMethod]
 		public void AmbiguousPrivateScopeReferenceIsNotRewritten() {
 			var (module, wrapper, caller) = Example();
 			wrapper.Attributes = MethodAttributes.Static | MethodAttributes.PrivateScope;
