@@ -269,9 +269,12 @@ particular still wants a unit test, since it was derived by reading rather than 
   flow. Added `seedIsAtPredecessorEntry` to emulate only the predecessor.
 
 **Generic string/constant decryption** (pre-existing, validated): `GenericConstantDecrypter` +
-`GenericConstantInliner` handle v6.x generic constant decryption (`!!0 smethod_N<T>(int32)`) —
+`GenericConstantInliner` handle v6.x generic constant decryption (`!!0 smethod_N<T>(int32)`, or `uint32`) —
 extract `mul`/`xor`, compute `(arg*mul)^xor`, top-2-bit type flag, bottom-30-bit offset, read from the
-data blob. All encrypted string calls resolved.
+data blob. All encrypted string calls resolved. The non-string half was registered but never invoked
+until arrays turned up encrypted in S3, and its first run read one `int32` too many per array: the
+stored length covers the element count as well as the elements.
+→ **Lesson: a pass nothing calls is not "validated", however long it has been there.**
 
 ### The pattern underneath all of them
 

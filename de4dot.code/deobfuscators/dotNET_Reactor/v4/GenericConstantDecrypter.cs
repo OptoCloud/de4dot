@@ -31,9 +31,10 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 	/// <summary>
 	/// Handles .NET Reactor v6.x generic constant decryption methods.
 	///
-	/// These are &lt;Module&gt; methods with signature !!0 Method&lt;T&gt;(int32), called as
+	/// These are &lt;Module&gt; methods with signature !!0 Method&lt;T&gt;(int32) or
+	/// !!0 Method&lt;T&gt;(uint32), depending on the producer, called as
 	/// Method&lt;string&gt;(193412188), Method&lt;int[]&gt;(arg), Method&lt;float[]&gt;(arg), etc.
-	/// The int32 argument is transformed via multiply-XOR to produce a value whose
+	/// The 32-bit argument is transformed via multiply-XOR to produce a value whose
 	/// top 2 bits select the type (string/scalar/array/default) and bottom 30 bits
 	/// give a byte offset into a runtime-initialized byte[].
 	///
@@ -66,7 +67,7 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 
 		/// <summary>
 		/// Scans all module types for generic constant decrypter methods matching
-		/// the signature: static !!0 Method&lt;T&gt;(int32) with GenericMVar return type.
+		/// the signature: static !!0 Method&lt;T&gt;(int32 or uint32) with GenericMVar return type.
 		/// Extracts the per-method MUL/XOR constants, the shared byte[] field, and
 		/// the type flag mapping from the IL switch.
 		/// </summary>
@@ -81,8 +82,9 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 					var sig = method.MethodSig;
 					if (sig is null || sig.Params.Count != 1)
 						continue;
-					// Single int32 argument
-					if (sig.Params[0].GetElementType() != ElementType.I4)
+					// Single 32-bit argument. The transform is mul/xor/shr.un, so its signedness is
+					// not observable and producers emit either.
+					if (sig.Params[0].GetElementType() is not (ElementType.I4 or ElementType.U4))
 						continue;
 					// Return type is the generic type parameter (!!0)
 					if (!(sig.RetType.RemovePinnedAndModifiers() is GenericMVar))
@@ -570,7 +572,14 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 		}
 
 		/// <summary>
-		/// Decrypts a constant given the method, its int32 argument, and the generic
+		/// The raw 32 bits of a call-site argument. The inliner boxes it as the parameter's declared
+		/// type, so a uint32 decrypter hands over a boxed <see cref="uint"/> that a plain cast to
+		/// <see cref="int"/> would reject.
+		/// </summary>
+		public static int GetArgument(object arg) => arg is uint u ? unchecked((int)u) : (int)arg;
+
+		/// <summary>
+		/// Decrypts a constant given the method, its 32-bit argument, and the generic
 		/// type argument from the call site.
 		/// Transform: (arg * MUL) ^ XOR → top 2 bits = type flag, bottom 30 bits * 4 = offset.
 		/// Returns the decoded value as: string, boxed scalar, byte[] (array data), or null (default).
@@ -648,9 +657,9 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 
 		/// <summary>
 		/// Decrypts an array constant. The data layout at offset is:
-		///   4 bytes: total data length (bytes)
+		///   4 bytes: length of what follows (bytes), so the element count is included
 		///   4 bytes: array element count
-		///   N bytes: raw array data
+		///   N bytes: raw array data, N = length - 4
 		/// Returns an ArrayConstant with the element type info and raw bytes,
 		/// which the inliner can use with InitializedDataCreator.
 		/// </summary>
@@ -667,16 +676,20 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 				(_dataArray[offset + 6] << 16) |
 				(_dataArray[offset + 7] << 24);
 
-			if (totalLen < 0 || offset + 8 + totalLen > _dataArray.Length)
-				return null;
-			if (arrayLen < 0)
-				return null;
-
-			var rawData = new byte[totalLen];
-			Array.Copy(_dataArray, offset + 8, rawData, 0, totalLen);
-
 			// Get the element type from the generic instantiation (e.g. int[] → int)
 			var arrayElementType = GetArrayElementTypeFromGim(gim);
+			int elementSize = GetElementSize(arrayElementType?.ElementType ?? ElementType.End);
+
+			// The two lengths say the same thing twice. If they disagree this is not an array, or not
+			// one laid out as described above, and inlining it would produce wrong elements.
+			if (elementSize < 0 || arrayLen < 0 || (long)arrayLen * elementSize != (long)totalLen - 4)
+				return null;
+			if (arrayLen * (long)elementSize > _dataArray.Length - (offset + 8))
+				return null;
+
+			var rawData = new byte[arrayLen * elementSize];
+			Array.Copy(_dataArray, offset + 8, rawData, 0, rawData.Length);
+
 			return new ArrayConstant(rawData, arrayElementType);
 		}
 

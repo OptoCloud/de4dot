@@ -228,7 +228,7 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 			proxyCallFixer.FindDelegateCreator(module);
 			stringDecrypter = new StringDecrypter(module);
 			stringDecrypter.Find(DeobfuscatedFile);
-			// Scan for v6.x generic constant decrypter methods: !!0 Method<T>(int32)
+			// Scan for v6.x generic constant decrypter methods: !!0 Method<T>(int32 or uint32)
 			genericConstantDecrypter = new GenericConstantDecrypter(module);
 			genericConstantDecrypter.Find();
 			booleanDecrypter = new BooleanDecrypter(module);
@@ -556,8 +556,8 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 			if (genericConstantDecrypter.Initialized) {
 				genericConstantInliner = new GenericConstantInliner(module, initializedDataCreator);
 				foreach (var dm in genericConstantDecrypter.DecrypterMethods) {
-					staticStringInliner.Add(dm.method, (method2, _, args) => genericConstantDecrypter.Decrypt(method2, (int)args[0]));
-					genericConstantInliner.Add(dm.method, (method2, gim, args) => genericConstantDecrypter.DecryptConstant(method2, gim, (int)args[0]));
+					staticStringInliner.Add(dm.method, (method2, _, args) => genericConstantDecrypter.Decrypt(method2, GenericConstantDecrypter.GetArgument(args[0])));
+					genericConstantInliner.Add(dm.method, (method2, gim, args) => genericConstantDecrypter.DecryptConstant(method2, gim, GenericConstantDecrypter.GetArgument(args[0])));
 				}
 			}
 			DeobfuscatedFile.StringDecryptersAdded();
@@ -656,6 +656,9 @@ namespace de4dot.code.deobfuscators.dotNET_Reactor.v4 {
 		}
 
 		public override void DeobfuscateMethodEnd(Blocks blocks) {
+			// Not in DeobfuscateOther: that can run twice for one method, and each inlined array adds a
+			// data field to the module.
+			genericConstantInliner?.Decrypt(blocks);
 			metadataTokenObfuscator.Deobfuscate(blocks);
 			FixTypeofDecrypterInstructions(blocks);
 			RemoveAntiStrongNameCode(blocks);

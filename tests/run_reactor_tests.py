@@ -2,7 +2,7 @@
 """
 Run the .NET Reactor IL fixtures: assemble -> de4dot -> check what a pass decided.
 
-Covers three passes, because they share every expensive part -- locating ilasm, forcing the Reactor
+Covers four passes, because they share every expensive part -- locating ilasm, forcing the Reactor
 deobfuscator, reading the decision back:
 
   * `RelationalDispatchResolver` -- which dispatch shapes it collapses and which it refuses.
@@ -12,6 +12,8 @@ deobfuscator, reading the decision back:
   * `DotNetReactorCflowDeobfuscator` -- whether it folds a call-based opaque predicate, and more
                                     importantly which ones it refuses. A wrong fold deletes a live
                                     arm and still verifies, so nothing else in the tree catches it.
+  * `GenericConstantDecrypter`   -- whether it recognises a decrypter declared with either 32-bit
+                                    parameter type, and gets the constants back out.
 
 Why this exists alongside test.ps1
 ----------------------------------
@@ -306,6 +308,93 @@ def _assemble_payload() -> bytes:
             _payload_cache["bytes"] = (tmp / "payload.dll").read_bytes()
     return _payload_cache["bytes"]
 
+# ------------------------------------------------------------------ generated generic-decrypter IL
+
+DECRYPTED_TEXT = "generic decrypter fixture"
+DECRYPTED_ARRAY = (11, 22, 33)
+
+
+def generic_decrypter_il(arg_type: str) -> str:
+    """
+    A `!!0 Get<T>(arg_type)` constant decrypter over a byte[] that the module's .cctor fills, called
+    for one string from Target::Run and one int32[] from Target::Values.
+
+    The body only has to match what GenericConstantDecrypter reads out of it: nothing calls it at
+    run time, because extraction runs the .cctor alone. The string's argument has its top bit
+    set, so as a uint32 it is out of int32's range once boxed.
+    """
+    mul, xor = 0x9E3779B1, 0x5A17C3E5
+    text = DECRYPTED_TEXT.encode()
+    data = len(text).to_bytes(4, "little") + text
+    data += bytes(-len(data) % 4)
+    array_offset = len(data)
+    # An array is the byte count of the rest, its element count, then the elements. The byte count
+    # therefore covers the element count too: taking it for the size of the elements alone reads one
+    # int32 too many, here the trailing guard value.
+    data += b"".join(v.to_bytes(4, "little")
+                     for v in (4 + 4 * len(DECRYPTED_ARRAY), len(DECRYPTED_ARRAY), *DECRYPTED_ARRAY, 99))
+
+    def argument(flag: int, offset: int) -> int:
+        # Inverse of the decrypter's `(arg * mul) ^ xor`. The result's top two bits pick the kind,
+        # and the low 30 are the offset / 4.
+        value = ((flag << 30 | offset >> 2) ^ xor) * pow(mul, -1, 1 << 32) % (1 << 32)
+        return value - (1 << 32) if value >> 31 else value
+
+    assert argument(0, 0) < 0, "the constants must give an argument with the top bit set"
+
+    stores = "\n".join(f"    dup\n    ldc.i4 {i}\n    ldc.i4 {b}\n    stelem.i1"
+                       for i, b in enumerate(data))
+    return f""".assembly extern mscorlib {{ .ver 4:0:0:0 }}
+.assembly generic {{ }}
+.module generic.dll
+
+.field assembly static uint8[] data
+
+.method private hidebysig specialname rtspecialname static void .cctor() cil managed
+{{
+  .maxstack 4
+    ldc.i4 {len(data)}
+    newarr [mscorlib]System.Byte
+{stores}
+    stsfld uint8[] data
+    ret
+}}
+
+.method assembly hidebysig static !!0 Get<T>({arg_type} id) cil managed
+{{
+  .maxstack 3
+  .locals init (!!0 V_0)
+    ldarg.0
+    ldc.i4 {mul - (1 << 32)}
+    mul
+    ldc.i4 {xor}
+    xor
+    starg.s id
+    ldsfld uint8[] data
+    pop
+    ldloc.0
+    ret
+}}
+
+.class public auto ansi beforefieldinit Target extends [mscorlib]System.Object
+{{
+  .method public hidebysig static string Run() cil managed
+  {{
+    .maxstack 2
+    ldc.i4 {argument(0, 0)}
+    call !!0 Get<string>({arg_type})
+    ret
+  }}
+  .method public hidebysig static int32[] Values() cil managed
+  {{
+    .maxstack 2
+    ldc.i4 {argument(2, array_offset)}
+    call !!0 Get<int32[]>({arg_type})
+    ret
+  }}
+}}
+"""
+
 
 EXPECTATIONS = [
     # The shape slice 1 exists for: two sites, every transition determined, no payload block
@@ -442,6 +531,19 @@ EXPECTATIONS = [
                                                   helper_for="Consts"),
                 log_contains=["not folding", "Target::Helper"],
                 il_contains=["Consts", "ldsfld"]),
+
+    # --- GenericConstantDecrypter: the 32-bit argument may be declared either way ----------------
+    # The transform cannot observe the signedness, so both must decrypt. Accepting uint32 in the
+    # signature alone is not enough: the inliner boxes the argument as the parameter's own type.
+    *(Expectation(f"generic_decrypter_{arg_type}",
+                  source=lambda arg_type=arg_type: generic_decrypter_il(arg_type),
+                  log_contains=["Found 1 generic constant decrypter method(s)",
+                                f'Decrypted string: "{DECRYPTED_TEXT}"',
+                                f"Decrypted generic array: {4 * len(DECRYPTED_ARRAY)} bytes"],
+                  body_pattern=f'ldstr\\s+"{DECRYPTED_TEXT}"',
+                  il_contains=["RuntimeHelpers::InitializeArray"],
+                  il_lacks=["Get<string>", "Get<int32[]>"])
+      for arg_type in ("int32", "uint32")),
 
     # --- DotNetReactorCflowDeobfuscator: folding a call-based opaque predicate ------------------
     # Three bodies in the same position, differing only in what the callee can be proven to return.
